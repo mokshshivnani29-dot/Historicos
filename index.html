@@ -284,12 +284,23 @@ function confirmBox(title,text,okTxt='Aceptar',danger){return new Promise(res=>{
 let M=[],BY=new Map(),IDX=new Map(),MASTER_EXTRA=null;
 // fila: [num,code,aliases,desc,brand,caja,ref,price,cat,src,logoId,hasPhoto]
 function rowObj(r){return {num:r[0],code:r[1],al:r[2],desc:r[3],brand:r[4],caja:r[5],ref:r[6],price:r[7],cat:r[8],src:r[9],logo:r[10],photo:r[11]}}
-function buildIndex(){SUF=null;BY=new Map();IDX=new Map();for(const r of M){const o=rowObj(r);BY.set(o.num,o);for(const a of [norm(o.code),...(o.al||[])])if(a&&!IDX.has(a))IDX.set(a,o.num)}}
+function buildIndex(){SUF=null;REFX=null;BY=new Map();IDX=new Map();for(const r of M){const o=rowObj(r);BY.set(o.num,o);for(const a of [norm(o.code),...(o.al||[])])if(a&&!IDX.has(a))IDX.set(a,o.num)}}
 function findCode(code){const n=norm(code);if(!n)return null;
   const tries=[n];if(/^C[A-Z]/.test(n)&&String(code).toUpperCase().startsWith('C-'))tries.push(n.slice(1));
   if(n.startsWith('PI'))tries.push(n.slice(2));
   for(const t of tries){const v=IDX.get(t);if(v!=null)return BY.get(v)}return null}
-let SUF=null;function approxCode(code){const m=String(code||'').toUpperCase().match(/^[A-Z]{1,4}-(.+)$/);if(!m)return null;const suf=norm(m[1]);if(suf.length<5||!/\d/.test(suf))return null;
+let SUF=null,REFX=null;
+function sufOf(code){const m=String(code||'').toUpperCase().replace(/-\s+/g,'-').match(/^[A-Z]{1,4}-(.+)$/);return m?norm(m[1]):''}
+function refIndex(){if(REFX)return REFX;REFX=new Map();for(const o of BY.values()){const r=String(o.ref||'').replace(/\D/g,'');if(r.length>=7)REFX.set(r,REFX.has(r)?-1:o.num)}return REFX}
+// busca un artículo del catálogo: 1) código exacto o alias, 2) misma referencia, 3) mismo código sin prefijo (a revisar)
+function matchItem(codes,ref){codes=(codes||[]).filter(Boolean);
+ for(const c of codes){const o=findCode(c);if(o)return {o,how:'code'}}
+ // misma referencia y mismo modelo con otro prefijo de marca: es el mismo artículo con el código actualizado
+ const r=String(ref||'').replace(/\D/g,'');
+ for(const c of codes){const o=approxCode(c);if(!o)continue;const sameRef=r.length>=7&&String(o.ref||'').replace(/\D/g,'')===r;return {o,how:sameRef?'ref':'approx'}}
+ return null}
+function approxCode(code){const suf=sufOf(code);if(suf.length<4||!/\d/.test(suf))return null;
+ const a=IDX.get(suf);if(a!=null&&suf.length>=5)return BY.get(a);
  if(!SUF){SUF=new Map();for(const o of BY.values()){const mm=String(o.code).toUpperCase().match(/^[A-Z]{1,4}-(.+)$/);if(!mm)continue;const k=norm(mm[1]);SUF.set(k,SUF.has(k)?-1:o.num)}}
  const v=SUF.get(suf);return v>0?BY.get(v):null}
 function searchMaster(q,lim=30){q=String(q||'').trim().toUpperCase();if(!q)return [];const nq=norm(q),words=q.split(/\s+/).filter(Boolean);const out=[];
@@ -322,9 +333,9 @@ const Store={mode:'local',db:null,assets:null,urls:new Map(),
  req(r){return new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)})},
  async putBlob(blob){
   if(this.mode==='cloud'){const a=await this.assets.upload(blob);return {a:a.id}}
-  const id='b'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);await this.tx('blobs','readwrite',s=>s.put(blob,id));return {b:id}},
+  const id='b'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);const buf=await blob.arrayBuffer();await this.tx('blobs','readwrite',s=>s.put({buf,type:blob.type||'application/octet-stream'},id));return {b:id}},
  async getBlob(ref){if(!ref)return null;if(ref.a){const r=await fetch('/_blob/'+ref.a);if(!r.ok)throw new Error('No se pudo leer el archivo');return await r.blob()}
-  if(ref.b){return await this.tx('blobs','readonly',s=>this.req(s.get(ref.b)))}return null},
+  if(ref.b){const v=await this.tx('blobs','readonly',s=>this.req(s.get(ref.b)));if(!v)return null;return v instanceof Blob?v:new Blob([v.buf],{type:v.type})}return null},
  async url(ref){if(!ref)return '';if(ref.a)return '/_blob/'+ref.a;const k=ref.b;if(this.urls.has(k))return this.urls.get(k);const b=await this.getBlob(ref);if(!b)return '';const u=URL.createObjectURL(b);this.urls.set(k,u);return u},
  async delBlob(ref){try{if(ref&&ref.a&&this.assets)await this.assets.delete(ref.a);else if(ref&&ref.b)await this.tx('blobs','readwrite',s=>s.delete(ref.b))}catch(e){}},
  async listClients(){
@@ -349,7 +360,7 @@ function trimCanvas(src,{badge=true,lines=true,strip=true}={}){
  if(badge){ // quitar recuadros naranjas de numeración
   for(const [ya,yb] of [[0,Math.floor(H*.4)],[Math.floor(H*.6),H]]){let mnx=1e9,mny=1e9,mxx=-1,mxy=-1,c=0;
    for(let y=ya;y<yb;y++)for(let x=0;x<W*.45;x++){const i=px(x,y);if(d[i]>190&&d[i+1]>60&&d[i+1]<170&&d[i+2]<90){c++;if(x<mnx)mnx=x;if(x>mxx)mxx=x;if(y<mny)mny=y;if(y>mxy)mxy=y}}
-   if(c>25)setW(mnx-3,mny-3,mxx+4,mxy+4)}}
+   const bw=mxx-mnx+1,bh=mxy-mny+1;if(c>25&&bw<=100&&bh<=60&&c/(bw*bh)>.45)setW(mnx-3,mny-3,mxx+4,mxy+4)}}
  const dark=(x,y)=>{const i=px(x,y);return Math.min(d[i],d[i+1],d[i+2])<215};
  if(lines){ // líneas finas de los bordes de la tabla
   const rowRun=y=>{let b=0,c=0;for(let x=0;x<W;x++){if(dark(x,y)){c++;if(c>b)b=c}else c=0}return b};
@@ -393,13 +404,14 @@ function parseListing(lines){
   const head=L.slice(0,dm.index);const im=head.match(/^\s*(\d{6})\s+(.*)$/);
   const toks=(im?im[2]:head).trim().split(/\s+/).filter(Boolean);if(!toks.length)continue;
   let hit=-1;for(let i=im?1:0;i<toks.length;i++){if(findCode(toks[i])){hit=i;break}}
-  if(hit>=0){if(im&&hit>0){const nm=toks.slice(0,hit).join(' ');names.set(nm,(names.get(nm)||0)+1)}out.push({code:toks[hit],desc:toks.slice(hit+1).join(' ')});continue}
+  const tail=L.slice(dm.index+dm[0].length).trim().split(/\s+/);const lp=parseFloat(String(tail[1]||'').replace(',','.'));const lastP=isNaN(lp)||lp<=0?null:lp;const dt=dm[1];
+  if(hit>=0){if(im&&hit>0){const nm=toks.slice(0,hit).join(' ');names.set(nm,(names.get(nm)||0)+1)}out.push({code:toks[hit],desc:toks.slice(hit+1).join(' '),lp:lastP,dt});continue}
   if(!im)continue;
   // artículo que no está en el catálogo: columnas de ancho fijo (nombre de 23 caracteres)
   const fx=L.match(/^\s*\d{6}\s(.{23})\s(\S+)\s+(.*?)\s+\d\d\/\d\d\/\d{2,4}/);
-  if(fx){out.push({code:fx[2],desc:fx[3].trim()});continue}
+  if(fx){out.push({code:fx[2],desc:fx[3].trim(),lp:lastP,dt});continue}
   const nm=[...names.keys()].find(n=>im[2].startsWith(n));
-  if(nm){const rest=im[2].slice(nm.length).trim().split(/\s+/);out.push({code:rest[0],desc:rest.slice(1).join(' ')})}
+  if(nm){const rest=im[2].slice(nm.length).trim().split(/\s+/);out.push({code:rest[0],desc:rest.slice(1).join(' '),lp:lastP,dt})}
  }
  const client=[...names.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
  return {items:out.filter(x=>x.code&&!/-$/.test(x.code)&&norm(x.code).length>=3&&!FEE.test(x.code)&&!FEED.test(x.desc)),client}}
@@ -428,11 +440,11 @@ let TESS;async function ocrImages(blobs,onp){
 /* ================= lectura del histórico anterior (PDF con fotos) ================= */
 async function parsePrevPdf(file,onp){
  const buf=await file.arrayBuffer();const pdf=await pdfjsLib.getDocument({data:buf}).promise;const rows=[];
- const codeRe=/^[A-Z0-9]{1,6}[-\/][A-Z0-9][A-Z0-9.\-\/]*$|^[A-Z]{1,5}\d[A-Z0-9.\-\/]{1,}$|^\d{3,}[A-Z][A-Z0-9\-]*$/;
+ const codeRe=/^[A-Z0-9]{1,6}[-\/][A-Z0-9][A-Z0-9.\-\/]*$|^[A-Z]{1,5}\d[A-Z0-9.\-\/]{1,}$|^\d{3,}[A-Z][A-Z0-9\-]*$|^[A-Z]{2,4}-$/;
  for(let p=1;p<=pdf.numPages;p++){
   const pg=await pdf.getPage(p);const vp=pg.getViewport({scale:1});const tc=await pg.getTextContent();
-  const its=tc.items.filter(i=>i.str&&i.str.trim()).map(i=>{const t=i.transform;const size=Math.hypot(t[2],t[3]);return {s:i.str.trim(),x:t[4],y:vp.height-t[5]-size*.8,size,w:i.width||0}});
-  const cands=its.filter(i=>i.size>=10.5&&codeRe.test(i.s.replace(/\s+$/,''))&&!/^CAJA/i.test(i.s)&&!/^\d+([.,]\d+)?$/.test(i.s)&&(/\d/.test(i.s)||/-$/.test(i.s)||findCode(i.s)));
+  const its=tc.items.filter(i=>i.str&&i.str.trim()).map(i=>{const t=i.transform;const size=Math.hypot(t[2],t[3]);return {s:i.str.trim().replace(/^([A-Z]{1,4})-\s+(?=[A-Z0-9])/,'$1-'),x:t[4],y:vp.height-t[5]-size*.8,size,w:i.width||0}});
+  const cands=its.filter(i=>i.size>=10.5&&codeRe.test(i.s.replace(/\s+$/,''))&&!/^CAJA/i.test(i.s)&&!/^\d+([.,]\d+)?$/.test(i.s)&&(/\d/.test(i.s)||/-$/.test(i.s)||/^[A-Z]{2,4}-[A-Z0-9]{4,}$/.test(i.s)||findCode(i.s)));
   // columna de códigos: la de los que existen en el catálogo, si no la más frecuente
   const known=cands.filter(c=>findCode(c.s));const base=(known.length?known:cands);
   if(!base.length){onp&&onp(p/pdf.numPages);continue}
@@ -447,10 +459,12 @@ async function parsePrevPdf(file,onp){
   for(let a=0;a<anchors.length;a++){const A=anchors[a];const top=A.y-10;const bot=a+1<anchors.length?anchors[a+1].y-10:Math.min(vp.height-22,A.y+200);
    const code=A.parts.join('').trim();
    const inRow=its.filter(i=>i.y>=top-2&&i.y<bot-2);
+   const codes=[code,...inRow.filter(i=>i.y>A.y+2&&Math.abs(i.x+i.w/2-cx)<60&&codeRe.test(i.s)&&/\d/.test(i.s)&&!A.parts.includes(i.s)&&!/^CAJA/i.test(i.s)).map(i=>i.s)];
+   const brandTxt=(inRow.find(i=>i.y>A.y+2&&i.y<A.y+40&&Math.abs(i.x+i.w/2-cx)<60&&/^[A-Z][A-Z &.'-]{1,20}$/.test(i.s)&&!/\d/.test(i.s))||{}).s||'';
    const right=inRow.filter(i=>i.x>cx+40);
-   const ref=(right.find(i=>/^\d{7,10}$/.test(i.s))||{}).s||'';
+   const refI=right.find(i=>/^[A-Z]?\s*\d{7,10}$/.test(i.s));const ref=refI?refI.s.replace(/\D/g,''):'';
    const cajaI=inRow.find(i=>/^CAJA\s*\d+/i.test(i.s));const caja=cajaI?cajaI.s.replace(/\s+/g,' ').toUpperCase().match(/CAJA \d+( BLIS)?/)?.[0]||'':'';
-   const descIt=right.filter(i=>!/^\d{6,}$/.test(i.s)&&!/^CAJA/i.test(i.s)&&!/^BLIS$/i.test(i.s)&&!/^\d+[.,]\d{2}$/.test(i.s)&&i.x<(ref?(right.find(r=>r.s===ref).x-4):9999));
+   const descIt=right.filter(i=>!/^\d{6,}$/.test(i.s)&&!/^CAJA/i.test(i.s)&&!/^BLIS$/i.test(i.s)&&!/^\d+[.,]\d{2}$/.test(i.s)&&!/^[A-Z]?\s*\d{7,10}$/.test(i.s)&&i.x<(refI?refI.x-4:9999));
    const seen=new Set();const desc=descIt.sort((x,y)=>x.y-y.y||x.x-y.x).filter(i=>{const k=i.s+'|'+Math.round(i.y);if(seen.has(i.s)&&[...seen].length){}if(seen.has(k))return false;seen.add(k);return true});
    const dl=[];for(const i of desc){if(dl[dl.length-1]!==i.s)dl.push(i.s)}
    // foto
@@ -461,7 +475,7 @@ async function parsePrevPdf(file,onp){
    const lc=document.createElement('canvas');const ly0=A.y+A.size*(A.parts.length)+4,ly1=Math.min(bot-4,ly0+60);
    lc.width=Math.round((cx-colLeft)*2*scale);lc.height=Math.round(Math.max(0,ly1-ly0)*scale);
    if(lc.width>20&&lc.height>16){lc.getContext('2d').drawImage(cv,colLeft*scale,ly0*scale,lc.width,lc.height,0,0,lc.width,lc.height);const t=trimCanvas(lc,{badge:false,strip:false});if(t&&t.width>14&&t.height>8)logo=t}
-   rows.push({code,desc:dl.join(' ').replace(/\s+/g,' ').trim(),ref,caja,photo,logo})}
+   rows.push({code,codes,brand:brandTxt,desc:dl.join(' ').replace(/\s+/g,' ').trim(),ref,caja,photo,logo})}
   onp&&onp(p/pdf.numPages)}
  return rows}
 
@@ -470,18 +484,24 @@ function fromMaster(o){return {num:o.num,code:o.code,desc:o.desc,brand:o.brand,r
 function itemKey(it){return it.num?('n'+it.num):('c'+norm(it.code))}
 function merge(prev,cur){
  const map=new Map(),order=[],dups=[];
- const byCode=new Map();
- const add=(it,origin)=>{let k=itemKey(it);const ck=norm(it.approx||it.code);if(!map.has(k)&&byCode.has(ck))k=byCode.get(ck);if(map.has(k)){dups.push({code:it.code,desc:it.desc,where:origin===map.get(k).origin?'repetido en el listado':'ya estaba en el histórico anterior'});return}it.origin=origin;map.set(k,it);byCode.set(norm(it.code),k);if(it.approx)byCode.set(norm(it.approx),k);order.push(it)};
+ const alt=new Map(); // códigos alternativos y sufijos de artículos fuera de catálogo
+ const keysOf=it=>{const ks=[norm(it.code),...(it.codes||[]).map(norm),it.approx?norm(it.approx):''];if(!it.num){const sf=sufOf(it.code);if(sf.length>=5&&/\d/.test(sf))ks.push(sf)}return ks.filter(Boolean)};
+ const add=(it,origin)=>{let k=itemKey(it);if(!map.has(k)){for(const a of keysOf(it)){if(alt.has(a)){k=alt.get(a);break}}}
+  if(map.has(k)){const e=map.get(k);if(it.lp!=null&&e.lp==null){e.lp=it.lp;e.dt=it.dt}dups.push({code:it.code,desc:it.desc,where:origin===e.origin?'repetido en el listado':'ya estaba en el histórico anterior'});return}
+  it.origin=origin;map.set(k,it);for(const a of keysOf(it))if(!alt.has(a))alt.set(a,k);order.push(it)};
  for(const r of prev)add(r,'prev');
  for(const r of cur)add(r,'new');
- const items=order.slice().sort((a,b)=>(a.num||1e9)-(b.num||1e9));
+ const items=order.slice().sort((a,b)=>(a.num||1e9)-(b.num||1e9)||String(a.code).localeCompare(String(b.code)));
  return {items,dups}}
-function prevRowToItem(r){let o=findCode(r.code),ap=false;if(!o){o=approxCode(r.code);ap=!!o}let it;
- if(o){it=fromMaster(o);if(ap){it.approx=r.code;it.photo=r.photo?{c:r.photo}:it.photo}if(!it.photo&&r.photo)it.photo={c:r.photo};if(!it.logo&&r.logo)it.logo={c:r.logo}}
- else it={num:null,code:r.code,desc:r.desc,brand:'',ref:r.ref,caja:r.caja,price:null,photo:r.photo?{c:r.photo}:null,logo:r.logo?{c:r.logo}:null,inMaster:false};
+function prevRowToItem(r){const m0=matchItem(r.codes||[r.code],r.ref);const m=m0&&m0.how!=='approx'?m0:null;let it;
+ if(m){it=fromMaster(m.o);it.codes=r.codes;if(m.how!=='code')it.was=r.code;if(m.how==='approx')it.approx=r.code;if(r.photo)it.photo={c:r.photo};if(!it.logo&&r.logo)it.logo={c:r.logo}}
+ else it={num:null,code:r.code,codes:r.codes,desc:r.desc,brand:r.brand||'',ref:r.ref,caja:r.caja,price:null,photo:r.photo?{c:r.photo}:null,logo:r.logo?{c:r.logo}:null,inMaster:false,sugg:m0?m0.o.num:null};
  return it}
-function curRowToItem(r){const o=findCode(r.code);if(o)return fromMaster(o);const ap=approxCode(r.code);if(ap)return {...fromMaster(ap),approx:r.code};return {num:null,code:r.code.toUpperCase(),desc:r.desc,brand:'',ref:'',caja:'',price:null,photo:null,logo:null,inMaster:false,doubt:r.doubt}}
-function issues(it){const w=[];if(!it.photo)w.push('Sin foto');if(it.price==null||it.price==='')w.push('Sin precio');if(!it.inMaster)w.push('No está en el catálogo');if(!it.desc)w.push('Sin descripción');if(it.doubt)w.push('Código dudoso');if(it.approx)w.push('Revisar: era '+it.approx);return w}
+function curRowToItem(r){const m0=matchItem([r.code],'');const m=m0&&m0.how!=='approx'?m0:null;let it;
+ if(m){it=fromMaster(m.o);if(m.how!=='code')it.was=r.code}
+ else it={num:null,code:r.code.toUpperCase(),desc:r.desc,brand:'',ref:'',caja:'',price:null,photo:null,logo:null,inMaster:false,doubt:r.doubt,sugg:m0?m0.o.num:null};
+ if(r.lp!=null){it.lp=r.lp;it.dt=r.dt}return it}
+function issues(it){const w=[];if(!it.photo)w.push('Sin foto');if(it.price==null||it.price==='')w.push('Sin precio');if(!it.inMaster)w.push('No está en el catálogo');if(!it.desc)w.push('Sin descripción');if(it.doubt)w.push('Código dudoso');if(it.approx)w.push('Revisar: antes '+it.approx);if(it.sugg&&!it.inMaster&&BY.get(it.sugg))w.push('¿Es '+BY.get(it.sugg).code+'?');return w}
 
 /* ================= estado ================= */
 const S={client:'',curFiles:[],prevFile:null,prevVersion:null,items:[],dups:[],stats:null,filter:'all',pdf:null,pdfName:'',saved:false};
@@ -536,7 +556,7 @@ $('bGen').onclick=async()=>{
   S.items=items;S.dups=dups;S.stats={prev:prevRows.length,cur:curItems.length,src:source};S.filter='all';S.pdf=null;S.saved=false;
   prog('Listo',1);await sleep(200);$('prog').hidden=true;
   renderReview();setStep(2);
- }catch(e){console.error(e);$('prog').hidden=true;msg('upMsg',esc(e.message||'No se ha podido leer el documento.'),'err')}
+ }catch(e){console.error(e);$('prog').hidden=true;msg('upMsg',esc((e&&e.message)||'No se ha podido leer el documento.'),'err')}
  $('bGen').disabled=false;updGen()};
 
 /* ================= vista: revisión ================= */
@@ -549,12 +569,15 @@ function counts(){const n=S.items.filter(i=>i.origin==='new').length,p=S.items.f
 function renderReview(){
  const c=counts();
  $('rSub').textContent=`${S.client} · ${S.items.length} artículos en el histórico`;
- const st=[['prev','Artículos anteriores',c.p,''],['new','Artículos nuevos',c.n?'+'+c.n:0,'g'],['dup','Duplicados eliminados',c.d,''],['warn','Sin foto o incompletos',c.w,c.w?'w':'']];
+ const st=[['prev','Artículos anteriores',c.p,''],['new','Artículos nuevos',c.n?'+'+c.n:0,'g'],['dup','Duplicados eliminados',c.d,''],['warn','Pendientes de revisar',c.w,c.w?'w':'']];
  $('stats').innerHTML=st.map(([k,t,v,cl])=>`<button class="stat ${cl}" data-f="${k}" aria-pressed="${S.filter===k}"><b>${v}</b><span>${t}</span></button>`).join('');
  const notes=[];if(S.stats.src==='OCR')notes.push(['warn','Las fotos se han leído sin IA. Revisa bien los códigos marcados.']);
  if(!S.stats.prev)notes.push(['','No había histórico anterior: se ha creado desde cero con el catálogo.']);
  const np=S.items.filter(i=>!i.inMaster).length;
  $('rNotes').innerHTML=notes.map(([cl,t])=>`<div class="note ${cl}">${esc(t)}</div>`).join('')+(np?`<div class="note warn"><div style="flex:1"><b>${np} artículos ya no están en el catálogo actual</b>, por eso no tienen precio de venta (salen al final del PDF). Puedes enlazarlos a mano con un artículo del catálogo o quitarlos del histórico.</div><button class="btn sm" id="bRmOld">Quitarlos</button></div>`:'');
+ const nlp=S.items.filter(i=>(i.price==null||i.price==='')&&i.lp!=null).length;
+ if(nlp){$('rNotes').insertAdjacentHTML('beforeend',`<div class="note"><div style="flex:1"><b>${nlp} artículos sin precio de catálogo</b> tienen un precio de venta en el listado de compras del cliente. ¿Quieres usar ese último precio?</div><button class="btn sm" id="bUseLp">Usar ese precio</button></div>`);
+  $('bUseLp').onclick=()=>{S.items.forEach(i=>{if((i.price==null||i.price==='')&&i.lp!=null){i.price=i.lp;i.priceFrom='listado'}});S.pdf=null;renderReview();toast('Precios del listado aplicados')}}
  const rb=$('bRmOld');if(rb)rb.onclick=async()=>{if(!(await confirmBox('Quitar artículos descatalogados',`Se quitarán ${np} artículos que ya no están en el catálogo.`,'Quitar')))return;S.items=S.items.filter(i=>i.inMaster);S.pdf=null;renderReview();toast('Artículos quitados')};
  $('dupBox').hidden=!S.dups.length;$('dupT').textContent=`Ver duplicados eliminados (${S.dups.length})`;$('dupL').innerHTML=S.dups.map(d=>`<div>${esc(d.code)} · ${esc(d.desc||'')} <i>(${esc(d.where)})</i></div>`).join('');
  renderItems()}
@@ -563,7 +586,7 @@ function renderItems(){
  let L=S.items.map((it,i)=>({it,i}));
  if(S.filter==='new')L=L.filter(x=>x.it.origin==='new');else if(S.filter==='prev')L=L.filter(x=>x.it.origin==='prev');else if(S.filter==='warn')L=L.filter(x=>issues(x.it).length);else if(S.filter==='dup'){$('dupBox').open=true}
  if(q)L=L.filter(x=>(x.it.code+' '+x.it.desc+' '+x.it.ref).toUpperCase().includes(q));
- $('items').innerHTML=L.length?L.map(({it,i})=>{const w=issues(it);return `<button class="it" data-i="${i}"><span class="no"${it.num?"":" style=\"background:#b9ab97\""}>${it.num||"—"}</span><span class="ph none" data-ph="${i}">sin foto</span><span><span class="cd">${esc(it.code)}</span><span class="ds">${esc(it.desc)}</span><span class="mt">${it.origin==='new'?'<span class="tag new">Nuevo</span>':'<span class="tag">Anterior</span>'}${w.map(x=>`<span class="tag ${/precio|catálogo|dudoso|Revisar/.test(x)?'e':'w'}">${esc(x)}</span>`).join('')}${it.caja?`<span class="tag">${esc(it.caja)}</span>`:''}</span></span><span class="pr">${eur(it.price)||'—'}<small>${esc(it.ref||'')}</small></span></button>`}).join(''):`<div class="empty">No hay artículos en esta vista.</div>`;
+ $('items').innerHTML=L.length?L.map(({it,i})=>{const w=issues(it);return `<button class="it" data-i="${i}"><span class="no"${it.num?"":" style=\"background:#b9ab97\""}>${it.num||"—"}</span><span class="ph none" data-ph="${i}">sin foto</span><span><span class="cd">${esc(it.code)}</span><span class="ds">${esc(it.desc)}</span><span class="mt">${it.origin==='new'?'<span class="tag new">Nuevo</span>':'<span class="tag">Anterior</span>'}${w.map(x=>`<span class="tag ${/precio|catálogo|dudoso|Revisar/.test(x)?'e':/¿Es/.test(x)?'':'w'}">${esc(x)}</span>`).join('')}${it.was&&!it.approx?`<span class="tag">Antes ${esc(it.was)}</span>`:''}${it.caja?`<span class="tag">${esc(it.caja)}</span>`:''}</span></span><span class="pr">${eur(it.price)||'—'}<small>${esc(it.ref||'')}</small></span></button>`}).join(''):`<div class="empty">No hay artículos en esta vista.</div>`;
  const io=new IntersectionObserver(es=>{for(const e of es){if(!e.isIntersecting)continue;io.unobserve(e.target);const it=S.items[+e.target.dataset.ph];photoSrc(it.photo).then(u=>{if(u){e.target.classList.remove('none');e.target.innerHTML=`<img alt="" src="${u}">`}})}},{rootMargin:'300px'});
  $('items').querySelectorAll('[data-ph]').forEach(el=>{const it=S.items[+el.dataset.ph];if(it.photo)io.observe(el)})}
 $('stats').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.filter=S.filter===b.dataset.f?'all':b.dataset.f;renderReview()};
@@ -577,6 +600,7 @@ function editItem(i){
  const d=dialog(`<div class="dlgh"><h3>${isNew?'Añadir artículo':(it.num?'Nº '+it.num:'Artículo sin número de catálogo')}</h3><button class="ib" data-close aria-label="Cerrar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <label class="field" for="eS" style="margin-bottom:6px"><span>Buscar en el catálogo (código, nº o descripción)</span><input id="eS" type="search" autocomplete="off"></label>
   <div class="res" id="eR"></div>
+  ${it.sugg&&!it.inMaster&&BY.get(it.sugg)?`<div class="note" style="margin-top:10px"><div style="flex:1">En el catálogo hay un modelo parecido: <b>${esc(BY.get(it.sugg).code)}</b> (nº ${it.sugg}) · ${esc(BY.get(it.sugg).desc)} · ${eur(BY.get(it.sugg).price)}. Compruébalo antes de enlazarlo.</div><button class="btn sm" id="eSg" type="button">Es el mismo</button></div>`:''}
   <div class="ephoto" style="margin:14px 0"><div class="ph" id="eP">sin foto</div><div style="display:grid;gap:8px"><label class="btn sm" style="position:relative;overflow:hidden">Cambiar foto<input type="file" id="eF" accept="image/*" style="position:absolute;inset:0;opacity:0"></label>${it.num&&BY.get(it.num)?.photo?'<button class="btn sm" id="eM">Usar foto del catálogo</button>':''}<button class="btn sm" id="eX">Quitar foto</button></div></div>
   <div class="eg">
    <label class="field" for="eC"><span>Modelo</span><input id="eC" value="${esc(it.code)}"></label>
@@ -585,6 +609,7 @@ function editItem(i){
    <label class="field" for="eRf"><span>Referencia</span><input id="eRf" value="${esc(it.ref)}" inputmode="numeric"></label>
    <label class="field" for="eK"><span>Caja</span><input id="eK" value="${esc(it.caja)}" placeholder="CAJA 20"></label>
    <label class="field" for="ePr"><span>Precio de venta (€)</span><input id="ePr" value="${it.price!=null?String(it.price).replace('.',','):''}" inputmode="decimal"></label>
+   ${it.lp!=null?`<div class="full hint" style="margin:-4px 2px 0">Último precio de venta en el listado del cliente: <b>${eur(it.lp)}</b>${it.dt?' ('+esc(it.dt)+')':''} <button class="btn sm" id="eLp" type="button" style="margin-left:6px">Usar</button></div>`:''}
    <div style="display:flex;align-items:flex-end;gap:8px;justify-content:flex-end">${isNew?'':'<button class="btn sm" id="eDel" style="color:#a8322a">Eliminar</button>'}</div>
   </div>
   <div style="display:flex;gap:10px;margin-top:16px"><button class="btn" data-close style="flex:1">Cancelar</button><button class="btn pri" id="eOk" style="flex:2">${isNew?'Añadir':'Guardar cambios'}</button></div>`);
@@ -599,11 +624,13 @@ function editItem(i){
  E.querySelector('#eF').onchange=async e=>{const f=e.target.files[0];if(!f)return;const c=await blobToCanvas(f);photo={c:fitCanvas(c,560,400)};showP()};
  const eM=E.querySelector('#eM');if(eM)eM.onclick=()=>{photo={m:num};showP()};
  E.querySelector('#eX').onclick=()=>{photo=null;showP()};
+ const eSg=E.querySelector('#eSg');if(eSg)eSg.onclick=()=>{const b=document.createElement('button');b.dataset.n=it.sugg;E.querySelector('#eR').appendChild(b);b.click();b.remove();const oldC=it.code;setTimeout(()=>{const n=E.querySelector('#eR');},0)};
+ const eLp=E.querySelector('#eLp');if(eLp)eLp.onclick=()=>{E.querySelector('#ePr').value=String(it.lp).replace('.',',')};
  const del=E.querySelector('#eDel');if(del)del.onclick=()=>{S.items.splice(i,1);d.close();renderReview();toast('Artículo eliminado')};
  E.querySelector('#eOk').onclick=()=>{const code=E.querySelector('#eC').value.trim();if(!code){E.querySelector('#eC').focus();return}
   const pr=E.querySelector('#ePr').value.trim().replace(/\s|€/g,'').replace(',','.');
   const desc=E.querySelector('#eD').value.trim();
-  const o={...it,num,inMaster,code:code.toUpperCase(),brand:E.querySelector('#eB').value.trim(),desc,descEdited:it.descEdited||(it.desc!==desc),ref:E.querySelector('#eRf').value.trim(),caja:E.querySelector('#eK').value.trim().toUpperCase(),price:pr===''||isNaN(+pr)?null:+pr,photo,logo,doubt:false,approx:null};
+  const o={...it,num,inMaster,code:code.toUpperCase(),brand:E.querySelector('#eB').value.trim(),desc,descEdited:it.descEdited||(it.desc!==desc),ref:E.querySelector('#eRf').value.trim(),caja:E.querySelector('#eK').value.trim().toUpperCase(),price:pr===''||isNaN(+pr)?null:+pr,photo,logo,doubt:false,approx:null,lp:it.lp,dt:it.dt};
   if(isNew){if(S.items.some(x=>itemKey(x)===itemKey(o))){toast('Ese artículo ya está en el histórico');return}S.items.push(o);S.items.sort((a,b)=>(a.num||1e9)-(b.num||1e9))}else S.items[i]=o;
   d.close();renderReview();S.pdf=null};
  setTimeout(()=>(isNew?sIn:E.querySelector('#eC')).focus(),50)}
@@ -615,43 +642,52 @@ async function refDataURL(ref,kind){if(!ref)return null;
   if(ref.c){return {u:ref.c.toDataURL('image/jpeg',.9),w:ref.c.width,h:ref.c.height}}
   if(ref.a||ref.b){const b=await Store.getBlob(ref);if(!b)return null;const c=await blobToCanvas(b);return {u:c.toDataURL('image/jpeg',.9),w:c.width,h:c.height}}}catch(e){console.warn(e)}return null}
 async function buildPdf(onp){
+ // Formato del histórico fotográfico: 4 artículos por página
  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'pt',format:'a4',compress:true});
  doc.setProperties({title:fileName(S.client).replace(/\.pdf$/,''),author:'NATHSIV TRADE S.L.',subject:'Histórico de compras',creator:'Nathsiv · Generador de históricos'});
- const PW=595.28,PH=841.89,L=14,R=581,TOP=42,RH=120,PER=6;
- const C=[L,160,286,421,506,R]; // foto | modelo | descripción | referencia | precio
- const title=('HISTÓRICO · '+S.client).toUpperCase();
+ const PW=595.28,L=30,R=585,HT=30,HB=66,RH=188,PER=4;
+ const C=[L,255,362,500,R]; // foto | código | descripción | EAN, caja y precio
+ const HDR=[92,154,215],LINE=[200,200,200];
  const items=S.items;const pages=Math.max(1,Math.ceil(items.length/PER));
- const fitText=(t,max,size,font='helvetica',style='normal')=>{doc.setFont(font,style);let s=size;doc.setFontSize(s);while(s>8&&doc.getTextWidth(t)>max){s-=.5;doc.setFontSize(s)}return s};
+ const fit=(t,max,size,style='normal')=>{doc.setFont('helvetica',style);let z=size;doc.setFontSize(z);while(z>7&&doc.getTextWidth(t)>max){z-=.5;doc.setFontSize(z)}return z};
+ const center=(t,x0,x1,y)=>doc.text(t,(x0+x1)/2,y,{align:'center'});
  for(let pg=0;pg<pages;pg++){
   if(pg)doc.addPage();
-  doc.setFillColor(...NAVY);doc.rect(L,18,R-L,22,'F');
-  const ts=fitText(title,R-L-20,15,'helvetica','bold');doc.setTextColor(...YEL);doc.text(title,(L+R)/2,34,{align:'center'});
-  for(let r=0;r<PER;r++){const idx=pg*PER+r;const it=items[idx];if(!it)break;const y=TOP+r*RH;
+  // cabecera
+  doc.setFillColor(...HDR);doc.rect(L,HT,R-L,HB-HT,'F');doc.setDrawColor(...LINE);doc.setLineWidth(.8);
+  [C[1],C[2],C[3]].forEach(x=>doc.line(x,HT,x,HB));
+  doc.setFont('helvetica','bold');doc.setFontSize(16.6);doc.setTextColor(255,255,0);center('HISTORICO COMPRAS',C[0],C[1],HT+22);
+  doc.setTextColor(255,255,255);center('CODIGO',C[1],C[2],HT+24);center('DESCRIPCION',C[2],C[3],HT+24);center('EAN',C[3],C[4],HT+24);
+  for(let r=0;r<PER;r++){const idx=pg*PER+r;const it=items[idx];if(!it)break;const y=HB+r*RH;
    onp&&onp(idx/items.length);
-   doc.setDrawColor(...LGREY);doc.setLineWidth(.6);[C[1],C[2],C[3],C[4]].forEach(x=>doc.line(x,y,x,y+RH));
-   doc.setDrawColor(...GREY);doc.setLineWidth(.8);doc.rect(L,y,R-L,RH);
+   doc.setDrawColor(...LINE);doc.setLineWidth(.8);doc.rect(L,y,R-L,RH);[C[1],C[2],C[3]].forEach(x=>doc.line(x,y,x,y+RH));
    // foto
    const ph=await refDataURL(it.photo,'photo');
-   if(ph){const bw=C[1]-C[0]-14,bh=RH-16;const s=Math.min(bw/ph.w,bh/ph.h);const w=ph.w*s,h=ph.h*s;doc.addImage(ph.u,'JPEG',C[0]+7+(bw-w)/2,y+8+(bh-h)/2,w,h,undefined,'FAST')}
-   // número
-   if(it.num){const n=String(it.num);doc.setFont('helvetica','bold');doc.setFontSize(13);const nw=Math.max(24.5,doc.getTextWidth(n)+10);
-   doc.setFillColor(...ORANGE);doc.roundedRect(17,y+4.5,nw,18.5,2.5,2.5,'F');doc.setTextColor(255,255,255);doc.text(n,17+nw/2,y+18.3,{align:'center'})}
-   // modelo y logo
-   const cx1=(C[1]+C[2])/2;doc.setTextColor(0,0,0);const cs=fitText(it.code,C[2]-C[1]-10,14,'helvetica','bold');doc.text(it.code,cx1,y+17,{align:'center'});
+   if(ph){const bw=C[1]-C[0]-16,bh=RH-34;const k=Math.min(bw/ph.w,bh/ph.h,2.2);const w=ph.w*k,h=ph.h*k;doc.addImage(ph.u,'JPEG',C[0]+8+(bw-w)/2,y+26+(bh-h)/2,w,h,undefined,'FAST')}
+   // número de catálogo
+   if(it.num){const n=String(it.num);doc.setFont('helvetica','bold');doc.setFontSize(13);const nw=Math.max(26,doc.getTextWidth(n)+11);
+    doc.setFillColor(217,95,5);doc.roundedRect(L+5,y+5,nw,19,2.5,2.5,'F');doc.setTextColor(255,255,255);doc.text(n,L+5+nw/2,y+18.8,{align:'center'})}
+   // código (en dos líneas si es largo) y marca
+   doc.setTextColor(0,0,0);const cw=C[2]-C[1]-10;let cy=y+20;
+   doc.setFont('helvetica','bold');doc.setFontSize(14.4);
+   let cl=[it.code];if(doc.getTextWidth(it.code)>cw){const hs=[...it.code.matchAll(/-/g)].map(x=>x.index).reverse();for(const h of hs){const a=it.code.slice(0,h+1),b=it.code.slice(h+1);if(b&&doc.getTextWidth(a)<=cw){cl=[a,b];break}}}
+   cl.forEach(t=>{fit(t,cw,14.4,'bold');center(t,C[1],C[2],cy);cy+=16});
+   const alt2=(it.codes||[]).find(c=>c&&norm(c)!==norm(it.code));if(alt2&&!it.inMaster){fit(alt2,cw,13);doc.setFont('helvetica','normal');center(alt2,C[1],C[2],cy);cy+=16}
    const lg=await refDataURL(it.logo,'logo');
-   if(lg){const bw=C[2]-C[1]-16,bh=44;const s=Math.min(bw/lg.w,bh/lg.h);const w=lg.w*s,h=lg.h*s;doc.addImage(lg.u,'JPEG',cx1-w/2,y+38+(bh-h)/2,w,h,undefined,'FAST')}
-   else if(it.brand){doc.setTextColor(238,0,0);fitText(it.brand.toUpperCase(),C[2]-C[1]-14,15,'helvetica','bold');doc.text(it.brand.toUpperCase(),cx1,y+64,{align:'center'})}
+   if(lg){const bw=cw-6,bh=40;const k=Math.min(bw/lg.w,bh/lg.h);const w=lg.w*k,h=lg.h*k;doc.addImage(lg.u,'JPEG',(C[1]+C[2])/2-w/2,cy-4,w,h,undefined,'FAST')}
+   else if(it.brand){doc.setTextColor(238,0,0);fit(it.brand.toUpperCase(),cw,16,'bold');center(it.brand.toUpperCase(),C[1],C[2],cy+12)}
    // descripción
-   doc.setTextColor(0,0,0);doc.setFont('helvetica','normal');let ds=13.5;let lines;
-   do{doc.setFontSize(ds);lines=doc.splitTextToSize(it.desc||'',C[3]-C[2]-12);if(lines.length*ds*1.2<=RH-14)break;ds-=.5}while(ds>8);
-   const lh=ds*1.2,blockH=lines.length*lh;let ty=y+RH/2-blockH/2+ds*.8;lines.forEach(t=>{doc.text(t,(C[2]+C[3])/2,ty,{align:'center'});ty+=lh});
-   // referencia y caja
-   const cx3=(C[3]+C[4])/2;if(it.ref){fitText(String(it.ref),C[4]-C[3]-8,14);doc.setTextColor(0,0,0);doc.text(String(it.ref),cx3,y+36,{align:'center'})}
-   if(it.caja){doc.setFont('helvetica','bold');const ks=fitText(it.caja,C[4]-C[3]-12,13,'helvetica','bold');const w=doc.getTextWidth(it.caja)+6;doc.setFillColor(...GREEN);doc.rect(cx3-w/2,y+68,w,ks+4,'F');doc.setTextColor(0,0,0);doc.text(it.caja,cx3,y+68+ks*.95,{align:'center'})}
-   // precio
-   if(it.price!=null&&it.price!==''){const p=(+it.price).toFixed(2);doc.setTextColor(...BLUE);fitText(p,C[5]-C[4]-8,22.5,'helvetica','bold');doc.text(p,(C[4]+C[5])/2,y+RH/2+8,{align:'center'})}
+   doc.setTextColor(0,0,0);let ds=13.8,lines;
+   do{doc.setFont('helvetica','normal');doc.setFontSize(ds);lines=doc.splitTextToSize(it.desc||'',C[3]-C[2]-10);if(lines.length*ds*1.18<=RH-26)break;ds-=.5}while(ds>8);
+   let ty=y+20;lines.forEach(t=>{center(t,C[2],C[3],ty);ty+=ds*1.18});
+   // referencia, caja y precio
+   const ew=C[4]-C[3]-8;
+   if(it.ref){fit(String(it.ref),ew,13.5);doc.setTextColor(0,0,0);center(String(it.ref),C[3],C[4],y+20)}
+   if(it.caja){const ks=fit(it.caja,ew-4,13.5,'bold');const w=doc.getTextWidth(it.caja)+6;doc.setFillColor(0,255,0);doc.rect((C[3]+C[4])/2-w/2,y+40,w,ks+5,'F');doc.setTextColor(0,0,0);center(it.caja,C[3],C[4],y+40+ks*.98)}
+   if(it.price!=null&&it.price!==''){const p=(+it.price).toFixed(2);doc.setTextColor(47,84,150);fit(p,ew,22,'bold');center(p,C[3],C[4],y+100)}
   }
-  doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(102,102,102);doc.text(String(pg+1),PW/2,833,{align:'center'});
+  doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(120,120,120);
+  doc.text(String(S.client||'').toUpperCase()+' · '+(pg+1)+' / '+pages,PW/2,834,{align:'center'});
   await sleep(0)}
  return doc.output('blob')}
 
@@ -661,7 +697,7 @@ $('bPdf').onclick=async()=>{
  try{b.innerHTML='<span class="tri"></span>Generando PDF… 0%';S.pdf=await buildPdf(x=>{b.innerHTML=`<span class="tri"></span>Generando PDF… ${Math.round(x*100)}%`});S.pdfName=fileName(S.client);S.saved=false;
   $('dName').textContent=S.pdfName;$('dInfo').textContent=`${S.items.length} artículos · ${(S.pdf.size/1048576).toFixed(1).replace('.',',')} MB · ${today()}`;$('dMsg').innerHTML='';
   $('bSave').disabled=false;$('bSave').lastChild.textContent='Guardar histórico';setStep(3)}
- catch(e){console.error(e);toast('No se ha podido generar el PDF: '+(e.message||e))}
+ catch(e){console.error(e);toast('No se ha podido generar el PDF: '+((e&&e.message)||e))}
  b.disabled=false;b.textContent=old};
 
 /* ================= vista final ================= */
@@ -672,7 +708,7 @@ async function previewPdf(blob,name){
  catch(e){d.el.querySelector('#pvB').innerHTML='<p style="color:#fff">No se ha podido mostrar la vista previa.</p>'}}
 let DL;async function download(blob,name){
  try{if(DL===undefined){DL=null;if(window.claude&&claude.use)DL=await Promise.race([claude.use('downloads'),sleep(5000).then(()=>null)])}}catch(e){DL=null}
- if(DL){try{await DL.save({filename:name,data:blob});return true}catch(e){if(e&&/declin|cancel/i.test(e.code||e.message||''))return false}}
+ if(DL){try{await DL.save({filename:name,data:blob});return true}catch(e){if(e&&/declin|cancel/i.test((e&&(e.code||e.message))||''))return false}}
  try{const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);return true}catch(e){toast('Tu navegador no permite descargar aquí');return false}}
 async function share(blob,name,client){
  const file=new File([blob],name,{type:'application/pdf'});
@@ -706,7 +742,7 @@ async function saveHist(){
   await Store.putClient({key,name:S.client,updated:now,count:items.length,last:id,pdf:pdfRef,file:S.pdfName,versions});
   // las fotos guardadas sustituyen a los recortes en memoria
   S.items=items;S.saved=true;b.lastChild.textContent='Guardado ✓';toast('Histórico guardado en Mis históricos');await loadClients()}
- catch(e){console.error(e);b.disabled=false;b.lastChild.textContent='Guardar histórico';msg('dMsg','No se ha podido guardar: '+esc(e.message||e)+(Store.mode==='cloud'?' · Comprueba que tienes permiso de edición.':''),'err')}}
+ catch(e){console.error(e);b.disabled=false;b.lastChild.textContent='Guardar histórico';msg('dMsg','No se ha podido guardar: '+esc((e&&e.message)||e)+(Store.mode==='cloud'?' · Comprueba que tienes permiso de edición.':''),'err')}}
 
 /* ================= Mis históricos ================= */
 async function loadClients(){try{CLIENTS=(await Store.listClients()).sort((a,b)=>b.updated-a.updated)}catch(e){CLIENTS=[];console.warn(e)}$('nSaved').hidden=!CLIENTS.length;$('nSaved').textContent=CLIENTS.length;renderSaved()}
@@ -725,7 +761,7 @@ $('svList').onclick=async e=>{const b=e.target.closest('[data-a]');if(!b)return;
  else if(a==='upd'){resetNew();$('cName').value=c.name;await nameChanged();showTab('new');toast('Sube el listado de compras nuevo. Se usará su último histórico con fotos.',4200)}
  else if(a==='del'){if(!(await confirmBox('Eliminar histórico',`Se eliminará el histórico de ${c.name} con todas sus versiones. No se puede deshacer.`,'Eliminar',true)))return;
   try{for(const v of c.versions||[]){const ver=await Store.getVersion(v.id);if(ver){for(const it of ver.items||[]){if(it.photo&&(it.photo.a||it.photo.b))await Store.delBlob(it.photo);if(it.logo&&(it.logo.a||it.logo.b))await Store.delBlob(it.logo)}await Store.delVersion(v.id)}await Store.delBlob(v.pdf)}
-   await Store.delClient(c.key);toast('Histórico eliminado');loadClients()}catch(err){toast('No se ha podido eliminar: '+(err.message||err))}}};
+   await Store.delClient(c.key);toast('Histórico eliminado');loadClients()}catch(err){toast('No se ha podido eliminar: '+((err&&err.message)||err))}}};
 
 /* ---- actualizar catálogo maestro ---- */
 $('fMaster').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('mMsg').textContent='Leyendo…';
@@ -733,7 +769,7 @@ $('fMaster').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('mMsg')
   const rows=P.map(p=>{const old=BY.get(p.num);const sameItem=old&&norm(old.code)===norm(p.code);
    return [p.num,p.code,[...new Set([...(sameItem?old.al:[]),...[p.code,...(p.codes||[])].map(norm)])],p.desc||'',p.brand||'',p.caja||'',p.ean||'',p.price??null,p.cat||'',p.src||'',sameItem?old.logo:null,sameItem&&old.photo?1:0]});
   const js=JSON.stringify(rows);if(Store.mode==='cloud'){const ref=await Store.putBlob(new Blob([js],{type:'application/json'}));await Store.kvSet('master',{ref,date:Date.now()})}else await Store.kvSet('master',{rows:js,date:Date.now()});MASTER_EXTRA={date:Date.now()};M=rows;buildIndex();$('mMsg').textContent=`Actualizado: ${rows.length} artículos.`;masterInfo()}
- catch(err){$('mMsg').textContent='Error: '+(err.message||err)}};
+ catch(err){$('mMsg').textContent='Error: '+((err&&err.message)||err)}};
 function masterInfo(){$('mInfo').textContent=`${BY.size} artículos (catálogo general, novedades y relojería)`+(MASTER_EXTRA?` · actualizado el ${fmtDate(MASTER_EXTRA.date)}`:' · versión incorporada del 18/12/2026');}
 
 /* ================= pestañas y arranque ================= */
