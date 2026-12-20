@@ -60,6 +60,7 @@ p.sub{margin:0 0 18px;color:var(--soft)}
 .field:focus-within{border-color:var(--br);box-shadow:0 0 0 3px color-mix(in srgb,var(--br) 18%,transparent)}
 .hint{font-size:13.5px;color:var(--soft);margin:6px 2px 0}
 .note{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--brbg);color:var(--brd);font-size:14.5px;margin:12px 0}
+.numopt{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin:14px 0 4px;font-size:14.5px;color:var(--mut,#6b6256)}.numopt label{display:flex;gap:6px;align-items:center;color:var(--ink,#1d1a16);cursor:pointer}.numopt input{accent-color:#d95f05;width:18px;height:18px}
 .note.ok{background:var(--okbg);color:var(--ok)}.note.warn{background:var(--warnbg);color:var(--warn)}.note.err{background:var(--errbg);color:var(--err)}
 .note svg{width:20px;height:20px;flex:none;margin-top:1px}
 .note b{font-weight:600}
@@ -170,6 +171,7 @@ p.sub{margin:0 0 18px;color:var(--soft)}
    <button class="btn sm" id="bAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Añadir artículo</button>
   </div>
   <div class="items" id="items"></div>
+  <div class="numopt" role="radiogroup" aria-label="Numeración de los recuadros naranjas"><span>Recuadros naranjas:</span><label><input type="radio" name="numm" value="cat" checked> Nº del catálogo</label><label><input type="radio" name="numm" value="seq"> Consecutivos (1, 2, 3…)</label></div>
   <details class="dup" id="dupBox" hidden><summary id="dupT"></summary><div id="dupL"></div></details>
   <div class="sticky"><button class="btn" id="bBack">Volver</button><button class="btn pri" id="bPdf">Confirmar y generar PDF</button></div>
  </div>
@@ -293,18 +295,26 @@ let SUF=null,REFX=null;
 function sufOf(code){const m=String(code||'').toUpperCase().replace(/-\s+/g,'-').match(/^[A-Z]{1,4}-(.+)$/);return m?norm(m[1]):''}
 function refIndex(){if(REFX)return REFX;REFX=new Map();for(const o of BY.values()){const r=String(o.ref||'').replace(/\D/g,'');if(r.length>=7)REFX.set(r,REFX.has(r)?-1:o.num)}return REFX}
 // busca un artículo del catálogo: 1) código exacto o alias, 2) misma referencia, 3) mismo código sin prefijo (a revisar)
-function matchItem(codes,ref){codes=(codes||[]).filter(Boolean);
+const STOP=new Set(['CON','PARA','SIN','COLOR','NEGRO','BLANCO','MINI','PACK','UNIDADES','MODELO']);
+const wordsOf=t=>String(t||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').split(/[^A-Z0-9]+/).filter(w=>w.length>=4&&!STOP.has(w)&&!/^\d+$/.test(w));
+// ¿comparten la descripción? (raíz de 5 letras: AURICULAR = AURICULARES)
+function descShare(desc,o){const a=wordsOf(desc).map(w=>w.slice(0,5));if(!a.length)return null;const b=new Set(wordsOf(o.desc+' '+o.brand).map(w=>w.slice(0,5)));return a.some(w=>b.has(w))}
+function matchItem(codes,ref,desc){codes=(codes||[]).filter(Boolean);
  for(const c of codes){const o=findCode(c);if(o)return {o,how:'code'}}
  // misma referencia y mismo modelo con otro prefijo de marca: es el mismo artículo con el código actualizado
  const r=String(ref||'').replace(/\D/g,'');
- for(const c of codes){const o=approxCode(c);if(!o)continue;const sameRef=r.length>=7&&String(o.ref||'').replace(/\D/g,'')===r;return {o,how:sameRef?'ref':'approx'}}
+ for(const c of codes){const o=approxCode(c);if(!o)continue;const sameRef=r.length>=7&&String(o.ref||'').replace(/\D/g,'')===r;if(sameRef)return {o,how:'ref'};
+  // mismo modelo con otro prefijo (SY-KS109 = FM-KS109): solo si el modelo lleva letras y números, es único en el catálogo y la descripción coincide
+  const suf=sufOf(c);if(/[A-Z]/.test(suf)&&/\d/.test(suf)&&suf.length>=4&&descShare(desc,o)===true)return {o,how:'equiv'};
+  return {o,how:'approx'}}
  return null}
 function approxCode(code){const suf=sufOf(code);if(suf.length<4||!/\d/.test(suf))return null;
  const a=IDX.get(suf);if(a!=null&&suf.length>=5)return BY.get(a);
  if(!SUF){SUF=new Map();for(const o of BY.values()){const mm=String(o.code).toUpperCase().match(/^[A-Z]{1,4}-(.+)$/);if(!mm)continue;const k=norm(mm[1]);SUF.set(k,SUF.has(k)?-1:o.num)}}
  const v=SUF.get(suf);return v>0?BY.get(v):null}
-function searchMaster(q,lim=30){q=String(q||'').trim().toUpperCase();if(!q)return [];const nq=norm(q),words=q.split(/\s+/).filter(Boolean);const out=[];
-  for(const o of BY.values()){const nc=norm(o.code);let s=0;if(nc===nq)s=100;else if(nc.startsWith(nq))s=60;else if(nq.length>=3&&(nc.includes(nq)||(o.al||[]).some(a=>a.includes(nq))))s=40;else if(words.every(w=>(o.desc+' '+o.brand).toUpperCase().includes(w)))s=20;else if(String(o.num)===q)s=90;if(s)out.push([s,o])}
+function searchMaster(q,lim=30){q=String(q||'').trim().toUpperCase();if(!q)return [];const nq=norm(q),words=q.split(/\s+/).filter(Boolean);const out=[];const qs=sufOf(q)||nq,qd=q.replace(/\D/g,'');
+  for(const o of BY.values()){const nc=norm(o.code);let s=0;if(nc===nq)s=100;else if(nc.startsWith(nq))s=60;else if(nq.length>=3&&(nc.includes(nq)||(o.al||[]).some(a=>a.includes(nq))))s=40;else if(words.every(w=>(o.desc+' '+o.brand).toUpperCase().includes(w)))s=20;else if(String(o.num)===q)s=90;
+   if(!s&&qs.length>=4&&sufOf(o.code)===qs)s=70;if(!s&&qd.length>=6&&String(o.ref||'').includes(qd))s=qd.length>=12?95:50;if(s)out.push([s,o])}
   return out.sort((a,b)=>b[0]-a[0]||a[1].num-b[1].num).slice(0,lim).map(x=>x[1])}
 
 /* ---- fotos y logos del catálogo (hojas de 10×10) ---- */
@@ -312,8 +322,8 @@ const sheetCache=new Map();
 function loadImg(src){return new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>ko(new Error('img '+src));i.src=src})}
 function sheet(path){if(!sheetCache.has(path))sheetCache.set(path,loadImg(path));return sheetCache.get(path)}
 const thumbCache=new Map();
-async function masterPhotoCanvas(num){const s=Math.floor((num-1)/100),k=(num-1)%100;const im=await sheet(`fotos/${s}.webp`);const c=document.createElement('canvas');c.width=280;c.height=200;c.getContext('2d').drawImage(im,(k%10)*280,Math.floor(k/10)*200,280,200,0,0,280,200);return c}
-async function masterLogoCanvas(id){const s=Math.floor(id/100),k=id%100;const im=await sheet(`logos/${s}.webp`);const c=document.createElement('canvas');c.width=240;c.height=90;c.getContext('2d').drawImage(im,(k%10)*240,Math.floor(k/10)*90,240,90,0,0,240,90);return trimCanvas(c,{lines:false,badge:false,strip:false})||c}
+async function masterPhotoCanvas(num){const s=Math.floor((num-1)/100),k=(num-1)%100;const im=await sheet(`fotos/${s}.webp?v=20261220b`);const c=document.createElement('canvas');c.width=280;c.height=200;c.getContext('2d').drawImage(im,(k%10)*280,Math.floor(k/10)*200,280,200,0,0,280,200);return c}
+async function masterLogoCanvas(id){const s=Math.floor(id/100),k=id%100;const im=await sheet(`logos/${s}.webp?v=20261220b`);const c=document.createElement('canvas');c.width=240;c.height=90;c.getContext('2d').drawImage(im,(k%10)*240,Math.floor(k/10)*90,240,90,0,0,240,90);return trimCanvas(c,{lines:false,badge:false,strip:false})||c}
 
 /* ================= almacenamiento ================= */
 const Store={mode:'local',db:null,assets:null,urls:new Map(),
@@ -404,14 +414,14 @@ function parseListing(lines){
   const head=L.slice(0,dm.index);const im=head.match(/^\s*(\d{6})\s+(.*)$/);
   const toks=(im?im[2]:head).trim().split(/\s+/).filter(Boolean);if(!toks.length)continue;
   let hit=-1;for(let i=im?1:0;i<toks.length;i++){if(findCode(toks[i])){hit=i;break}}
-  const tail=L.slice(dm.index+dm[0].length).trim().split(/\s+/);const lp=parseFloat(String(tail[1]||'').replace(',','.'));const lastP=isNaN(lp)||lp<=0?null:lp;const dt=dm[1];
-  if(hit>=0){if(im&&hit>0){const nm=toks.slice(0,hit).join(' ');names.set(nm,(names.get(nm)||0)+1)}out.push({code:toks[hit],desc:toks.slice(hit+1).join(' '),lp:lastP,dt});continue}
+  const tail=L.slice(dm.index+dm[0].length).trim().split(/\s+/);const num_=x=>{const v=parseFloat(String(x||'').replace(/,(?=\d{3}\b)/g,'').replace(',','.'));return isNaN(v)?null:v};const lp=num_(tail[1]);const lastP=lp==null||lp<=0?null:lp;const dt=dm[1];const u=num_(tail[2]);
+  if(hit>=0){if(im&&hit>0){const nm=toks.slice(0,hit).join(' ');names.set(nm,(names.get(nm)||0)+1)}out.push({code:toks[hit],desc:toks.slice(hit+1).join(' '),lp:lastP,dt,u});continue}
   if(!im)continue;
   // artículo que no está en el catálogo: columnas de ancho fijo (nombre de 23 caracteres)
   const fx=L.match(/^\s*\d{6}\s(.{23})\s(\S+)\s+(.*?)\s+\d\d\/\d\d\/\d{2,4}/);
-  if(fx){out.push({code:fx[2],desc:fx[3].trim(),lp:lastP,dt});continue}
+  if(fx){out.push({code:fx[2],desc:fx[3].trim(),lp:lastP,dt,u});continue}
   const nm=[...names.keys()].find(n=>im[2].startsWith(n));
-  if(nm){const rest=im[2].slice(nm.length).trim().split(/\s+/);out.push({code:rest[0],desc:rest.slice(1).join(' '),lp:lastP,dt})}
+  if(nm){const rest=im[2].slice(nm.length).trim().split(/\s+/);out.push({code:rest[0],desc:rest.slice(1).join(' '),lp:lastP,dt,u})}
  }
  const client=[...names.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
  return {items:out.filter(x=>x.code&&!/-$/.test(x.code)&&norm(x.code).length>=3&&!FEE.test(x.code)&&!FEED.test(x.desc)),client}}
@@ -493,18 +503,18 @@ function merge(prev,cur){
  for(const r of cur)add(r,'new');
  const items=order.slice().sort((a,b)=>(a.num||1e9)-(b.num||1e9)||String(a.code).localeCompare(String(b.code)));
  return {items,dups}}
-function prevRowToItem(r){const m0=matchItem(r.codes||[r.code],r.ref);const m=m0&&m0.how!=='approx'?m0:null;let it;
- if(m){it=fromMaster(m.o);it.codes=r.codes;if(m.how!=='code')it.was=r.code;if(m.how==='approx')it.approx=r.code;if(r.photo)it.photo={c:r.photo};if(!it.logo&&r.logo)it.logo={c:r.logo}}
+function prevRowToItem(r){const m0=matchItem(r.codes||[r.code],r.ref,r.desc);const m=m0&&m0.how!=='approx'?m0:null;let it;
+ if(m){it=fromMaster(m.o);it.codes=r.codes;if(m.how!=='code')it.was=r.code;if(m.how==='equiv')it.equiv=1;if(m.how==='approx')it.approx=r.code;if(r.photo){if(!it.photo)it.photo={c:r.photo};else it.photoPrev={c:r.photo}}if(!it.logo&&r.logo)it.logo={c:r.logo}}
  else it={num:null,code:r.code,codes:r.codes,desc:r.desc,brand:r.brand||'',ref:r.ref,caja:r.caja,price:null,photo:r.photo?{c:r.photo}:null,logo:r.logo?{c:r.logo}:null,inMaster:false,sugg:m0?m0.o.num:null};
  return it}
-function curRowToItem(r){const m0=matchItem([r.code],'');const m=m0&&m0.how!=='approx'?m0:null;let it;
- if(m){it=fromMaster(m.o);if(m.how!=='code')it.was=r.code}
+function curRowToItem(r){const m0=matchItem([r.code],'',r.desc);const m=m0&&m0.how!=='approx'?m0:null;let it;
+ if(m){it=fromMaster(m.o);if(m.how!=='code')it.was=r.code;if(m.how==='equiv')it.equiv=1}
  else it={num:null,code:r.code.toUpperCase(),desc:r.desc,brand:'',ref:'',caja:'',price:null,photo:null,logo:null,inMaster:false,doubt:r.doubt,sugg:m0?m0.o.num:null};
  if(r.lp!=null){it.lp=r.lp;it.dt=r.dt}return it}
 function issues(it){const w=[];if(!it.photo)w.push('Sin foto');if(it.price==null||it.price==='')w.push('Sin precio');if(!it.inMaster)w.push('No está en el catálogo');if(!it.desc)w.push('Sin descripción');if(it.doubt)w.push('Código dudoso');if(it.approx)w.push('Revisar: antes '+it.approx);if(it.sugg&&!it.inMaster&&BY.get(it.sugg))w.push('¿Es '+BY.get(it.sugg).code+'?');return w}
 
 /* ================= estado ================= */
-const S={client:'',curFiles:[],prevFile:null,prevVersion:null,items:[],dups:[],stats:null,filter:'all',pdf:null,pdfName:'',saved:false};
+const NUMKEY='nathsiv_hist_num';const S={numMode:(()=>{try{return localStorage.getItem(NUMKEY)||'cat'}catch(e){return 'cat'}})(),client:'',curFiles:[],prevFile:null,prevVersion:null,items:[],dups:[],stats:null,filter:'all',pdf:null,pdfName:'',saved:false};window.__H={S,get BY(){return BY}};
 
 /* ================= vista: subida ================= */
 function setStep(n){['st1','st2','st3'].forEach((id,i)=>$(id).classList.toggle('on',i<n));$('pUpload').hidden=n!==1;$('pReview').hidden=n!==2;$('pDone').hidden=n!==3;scrollTo({top:0,behavior:'smooth'})}
@@ -548,12 +558,18 @@ $('bGen').onclick=async()=>{
   if(S.prevFile){prog('Leyendo el histórico anterior y sus fotos…',.5);prevRows=(await parsePrevPdf(S.prevFile,x=>prog(null,.5+x*.4))).map(prevRowToItem)}
   else if(S.prevVersion&&S.prevVersion.id){prog('Cargando el último histórico guardado…',.6);const v=await Store.getVersion(S.prevVersion.id);prevRows=(v&&v.items||[]).map(x=>({...x,photo:x.photo,logo:x.logo}));
    // refrescar con el catálogo actual (precios de venta actuales)
-   prevRows=prevRows.map(it=>{const o=it.num?BY.get(it.num):findCode(it.code);if(!o)return {...it,inMaster:false};const m=fromMaster(o);return {...m,photo:it.photo&&!it.photo.m?it.photo:(m.photo||it.photo),logo:m.logo||it.logo,desc:it.descEdited?it.desc:m.desc,descEdited:it.descEdited}})}
+   prevRows=prevRows.map(it=>{const o=it.num?BY.get(it.num):findCode(it.code);if(!o)return {...it,inMaster:false};const m=fromMaster(o);return {...m,photo:it.photoEdited&&it.photo?it.photo:(m.photo||it.photo),logo:m.logo||it.logo,desc:it.descEdited?it.desc:m.desc,descEdited:it.descEdited}})}
   prog('Combinando y buscando fotos en el catálogo…',.92);
+  // devoluciones sin compra: líneas con unidades negativas de un artículo que el cliente nunca compró
+  const net=new Map();for(const r of cur){if(r.u==null)continue;const k=norm(r.code);const e=net.get(k)||{pos:0,sum:0,code:r.code,desc:r.desc};if(r.u>0)e.pos++;e.sum+=r.u;net.set(k,e)}
+  const prevKeys=new Set();prevRows.forEach(it=>{[it.code,...(it.codes||[]),it.was].forEach(c=>c&&prevKeys.add(norm(c)))});
+  const returns=[...net.entries()].filter(([k,e])=>!e.pos&&!prevKeys.has(k)).map(([k,e])=>e);const rk=new Set(returns.map(e=>norm(e.code)));
+  cur=cur.filter(r=>!rk.has(norm(r.code)));
+  // precio 0 (regalo o abono) no cuenta como último precio
   const curItems=cur.map(curRowToItem);
   if(!curItems.length&&!prevRows.length)throw new Error('No he encontrado artículos en los documentos. Revisa que sea el listado de compras o el histórico con fotos.');
   const {items,dups}=merge(prevRows,curItems);
-  S.items=items;S.dups=dups;S.stats={prev:prevRows.length,cur:curItems.length,src:source};S.filter='all';S.pdf=null;S.saved=false;
+  S.items=items;S.dups=dups;S.returns=returns;S.stats={prev:prevRows.length,cur:curItems.length,src:source};S.filter='all';S.pdf=null;S.saved=false;
   prog('Listo',1);await sleep(200);$('prog').hidden=true;
   renderReview();setStep(2);
  }catch(e){console.error(e);$('prog').hidden=true;msg('upMsg',esc((e&&e.message)||'No se ha podido leer el documento.'),'err')}
@@ -579,6 +595,8 @@ function renderReview(){
  if(nlp){$('rNotes').insertAdjacentHTML('beforeend',`<div class="note"><div style="flex:1"><b>${nlp} artículos sin precio de catálogo</b> tienen un precio de venta en el listado de compras del cliente. ¿Quieres usar ese último precio?</div><button class="btn sm" id="bUseLp">Usar ese precio</button></div>`);
   $('bUseLp').onclick=()=>{S.items.forEach(i=>{if((i.price==null||i.price==='')&&i.lp!=null){i.price=i.lp;i.priceFrom='listado'}});S.pdf=null;renderReview();toast('Precios del listado aplicados')}}
  const rb=$('bRmOld');if(rb)rb.onclick=async()=>{if(!(await confirmBox('Quitar artículos descatalogados',`Se quitarán ${np} artículos que ya no están en el catálogo.`,'Quitar')))return;S.items=S.items.filter(i=>i.inMaster);S.pdf=null;renderReview();toast('Artículos quitados')};
+ if(S.returns&&S.returns.length)$('rNotes').insertAdjacentHTML('beforeend',`<div class="note"><div style="flex:1"><b>${S.returns.length} devoluciones sin compra no se han incluido</b>: ${S.returns.map(e=>esc(e.code)).join(', ')}. Si quieres alguno, añádelo con «Añadir artículo».</div></div>`);
+ const neq=S.items.filter(i=>i.equiv).length;if(neq)$('rNotes').insertAdjacentHTML('beforeend',`<div class="note ok"><div style="flex:1"><b>${neq} artículos reconocidos con otro prefijo</b> (mismo modelo y misma descripción): ${S.items.filter(i=>i.equiv).map(i=>esc(i.was)+' = '+esc(i.code)).join(', ')}.</div></div>`);
  $('dupBox').hidden=!S.dups.length;$('dupT').textContent=`Ver duplicados eliminados (${S.dups.length})`;$('dupL').innerHTML=S.dups.map(d=>`<div>${esc(d.code)} · ${esc(d.desc||'')} <i>(${esc(d.where)})</i></div>`).join('');
  renderItems()}
 function renderItems(){
@@ -593,6 +611,7 @@ $('stats').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.filte
 $('rq').oninput=()=>renderItems();
 $('items').onclick=e=>{const b=e.target.closest('[data-i]');if(b)editItem(+b.dataset.i)};
 $('bBack').onclick=()=>setStep(1);
+document.querySelectorAll('input[name=numm]').forEach(r=>{r.checked=r.value===S.numMode;r.onchange=()=>{S.numMode=r.value;S.pdf=null;try{localStorage.setItem(NUMKEY,r.value)}catch(e){}}});
 $('bAdd').onclick=()=>editItem(-1);
 
 function editItem(i){
@@ -601,7 +620,7 @@ function editItem(i){
   <label class="field" for="eS" style="margin-bottom:6px"><span>Buscar en el catálogo (código, nº o descripción)</span><input id="eS" type="search" autocomplete="off"></label>
   <div class="res" id="eR"></div>
   ${it.sugg&&!it.inMaster&&BY.get(it.sugg)?`<div class="note" style="margin-top:10px"><div style="flex:1">En el catálogo hay un modelo parecido: <b>${esc(BY.get(it.sugg).code)}</b> (nº ${it.sugg}) · ${esc(BY.get(it.sugg).desc)} · ${eur(BY.get(it.sugg).price)}. Compruébalo antes de enlazarlo.</div><button class="btn sm" id="eSg" type="button">Es el mismo</button></div>`:''}
-  <div class="ephoto" style="margin:14px 0"><div class="ph" id="eP">sin foto</div><div style="display:grid;gap:8px"><label class="btn sm" style="position:relative;overflow:hidden">Cambiar foto<input type="file" id="eF" accept="image/*" style="position:absolute;inset:0;opacity:0"></label>${it.num&&BY.get(it.num)?.photo?'<button class="btn sm" id="eM">Usar foto del catálogo</button>':''}<button class="btn sm" id="eX">Quitar foto</button></div></div>
+  <div class="ephoto" style="margin:14px 0"><div class="ph" id="eP">sin foto</div><div style="display:grid;gap:8px"><label class="btn sm" style="position:relative;overflow:hidden">Cambiar foto<input type="file" id="eF" accept="image/*" style="position:absolute;inset:0;opacity:0"></label>${it.num&&BY.get(it.num)?.photo?'<button class="btn sm" id="eM">Usar foto del catálogo</button>':''}${it.photoPrev?'<button class="btn sm" id="eHp">Usar foto del histórico anterior</button>':''}<button class="btn sm" id="eX">Quitar foto</button></div></div>
   <div class="eg">
    <label class="field" for="eC"><span>Modelo</span><input id="eC" value="${esc(it.code)}"></label>
    <label class="field" for="eB"><span>Marca</span><input id="eB" value="${esc(it.brand)}"></label>
@@ -622,7 +641,7 @@ function editItem(i){
   E.querySelector('#eC').value=m.code;E.querySelector('#eB').value=m.brand;E.querySelector('#eD').value=m.desc;E.querySelector('#eRf').value=m.ref;E.querySelector('#eK').value=m.caja;E.querySelector('#ePr').value=m.price!=null?String(m.price).replace('.',','):'';
   if(m.photo&&(!photo||photo.m!=null))photo=m.photo;if(m.logo)logo=m.logo;showP();E.querySelector('#eR').innerHTML='';sIn.value='';toast('Datos del catálogo aplicados')};
  E.querySelector('#eF').onchange=async e=>{const f=e.target.files[0];if(!f)return;const c=await blobToCanvas(f);photo={c:fitCanvas(c,560,400)};showP()};
- const eM=E.querySelector('#eM');if(eM)eM.onclick=()=>{photo={m:num};showP()};
+ const eM=E.querySelector('#eM');if(eM)eM.onclick=()=>{photo={m:num};showP()};const eHp=E.querySelector('#eHp');if(eHp)eHp.onclick=()=>{photo=it.photoPrev;showP()};
  E.querySelector('#eX').onclick=()=>{photo=null;showP()};
  const eSg=E.querySelector('#eSg');if(eSg)eSg.onclick=()=>{const b=document.createElement('button');b.dataset.n=it.sugg;E.querySelector('#eR').appendChild(b);b.click();b.remove();const oldC=it.code;setTimeout(()=>{const n=E.querySelector('#eR');},0)};
  const eLp=E.querySelector('#eLp');if(eLp)eLp.onclick=()=>{E.querySelector('#ePr').value=String(it.lp).replace('.',',')};
@@ -630,7 +649,7 @@ function editItem(i){
  E.querySelector('#eOk').onclick=()=>{const code=E.querySelector('#eC').value.trim();if(!code){E.querySelector('#eC').focus();return}
   const pr=E.querySelector('#ePr').value.trim().replace(/\s|€/g,'').replace(',','.');
   const desc=E.querySelector('#eD').value.trim();
-  const o={...it,num,inMaster,code:code.toUpperCase(),brand:E.querySelector('#eB').value.trim(),desc,descEdited:it.descEdited||(it.desc!==desc),ref:E.querySelector('#eRf').value.trim(),caja:E.querySelector('#eK').value.trim().toUpperCase(),price:pr===''||isNaN(+pr)?null:+pr,photo,logo,doubt:false,approx:null,lp:it.lp,dt:it.dt};
+  const o={...it,photoEdited:it.photoEdited||photo!==it.photo,num,inMaster,code:code.toUpperCase(),brand:E.querySelector('#eB').value.trim(),desc,descEdited:it.descEdited||(it.desc!==desc),ref:E.querySelector('#eRf').value.trim(),caja:E.querySelector('#eK').value.trim().toUpperCase(),price:pr===''||isNaN(+pr)?null:+pr,photo,logo,doubt:false,approx:null,lp:it.lp,dt:it.dt};
   if(isNew){if(S.items.some(x=>itemKey(x)===itemKey(o))){toast('Ese artículo ya está en el histórico');return}S.items.push(o);S.items.sort((a,b)=>(a.num||1e9)-(b.num||1e9))}else S.items[i]=o;
   d.close();renderReview();S.pdf=null};
  setTimeout(()=>(isNew?sIn:E.querySelector('#eC')).focus(),50)}
@@ -641,6 +660,13 @@ async function refDataURL(ref,kind){if(!ref)return null;
  try{if(ref.m!=null){const c=kind==='logo'?await masterLogoCanvas(ref.m):await masterPhotoCanvas(ref.m);return {u:c.toDataURL('image/jpeg',.9),w:c.width,h:c.height}}
   if(ref.c){return {u:ref.c.toDataURL('image/jpeg',.9),w:ref.c.width,h:ref.c.height}}
   if(ref.a||ref.b){const b=await Store.getBlob(ref);if(!b)return null;const c=await blobToCanvas(b);return {u:c.toDataURL('image/jpeg',.9),w:c.width,h:c.height}}}catch(e){console.warn(e)}return null}
+// imagen ya reducida al tamaño de impresión (≈200 ppp) y en JPEG 0,8: PDF ligero y fluido en Acrobat
+async function refImg(ref,kind,maxW,maxH){if(!ref)return null;let c=null;
+ try{if(ref.m!=null)c=kind==='logo'?await masterLogoCanvas(ref.m):await masterPhotoCanvas(ref.m);else if(ref.c)c=ref.c;else if(ref.a||ref.b){const b=await Store.getBlob(ref);if(b)c=await blobToCanvas(b)}}catch(e){console.warn(e)}
+ if(!c)return null;const k=Math.min(1,maxW/c.width,maxH/c.height);let o=c;
+ if(k<1){o=document.createElement('canvas');o.width=Math.round(c.width*k);o.height=Math.round(c.height*k);const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.imageSmoothingQuality='high';x.drawImage(c,0,0,o.width,o.height)}
+ else if(ref.m==null){o=document.createElement('canvas');o.width=c.width;o.height=c.height;const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.drawImage(c,0,0)}
+ return {u:o.toDataURL('image/jpeg',.8),w:c.width,h:c.height}}
 async function buildPdf(onp){
  // Formato del histórico fotográfico: 4 artículos por página
  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'pt',format:'a4',compress:true});
@@ -662,10 +688,11 @@ async function buildPdf(onp){
    onp&&onp(idx/items.length);
    doc.setDrawColor(...LINE);doc.setLineWidth(.8);doc.rect(L,y,R-L,RH);[C[1],C[2],C[3]].forEach(x=>doc.line(x,y,x,y+RH));
    // foto
-   const ph=await refDataURL(it.photo,'photo');
-   if(ph){const bw=C[1]-C[0]-16,bh=RH-34;const k=Math.min(bw/ph.w,bh/ph.h,2.2);const w=ph.w*k,h=ph.h*k;doc.addImage(ph.u,'JPEG',C[0]+8+(bw-w)/2,y+26+(bh-h)/2,w,h,undefined,'FAST')}
+   const pk=it.photo&&it.photo.m!=null?'P'+it.photo.m:undefined;const ph=await refImg(it.photo,'photo',600,440);
+   if(ph){const bw=C[1]-C[0]-16,bh=RH-34;const k=Math.min(bw/ph.w,bh/ph.h,2.2);const w=ph.w*k,h=ph.h*k;doc.addImage(ph.u,'JPEG',C[0]+8+(bw-w)/2,y+26+(bh-h)/2,w,h,pk,'NONE')}
    // número de catálogo
-   if(it.num){const n=String(it.num);doc.setFont('helvetica','bold');doc.setFontSize(13);const nw=Math.max(26,doc.getTextWidth(n)+11);
+   const badge=S.numMode==='seq'?String(idx+1):(it.num?String(it.num):'');
+   if(badge){const n=badge;doc.setFont('helvetica','bold');doc.setFontSize(13);const nw=Math.max(26,doc.getTextWidth(n)+11);
     doc.setFillColor(217,95,5);doc.roundedRect(L+5,y+5,nw,19,2.5,2.5,'F');doc.setTextColor(255,255,255);doc.text(n,L+5+nw/2,y+18.8,{align:'center'})}
    // código (en dos líneas si es largo) y marca
    doc.setTextColor(0,0,0);const cw=C[2]-C[1]-10;let cy=y+20;
@@ -673,8 +700,8 @@ async function buildPdf(onp){
    let cl=[it.code];if(doc.getTextWidth(it.code)>cw){const hs=[...it.code.matchAll(/-/g)].map(x=>x.index).reverse();for(const h of hs){const a=it.code.slice(0,h+1),b=it.code.slice(h+1);if(b&&doc.getTextWidth(a)<=cw){cl=[a,b];break}}}
    cl.forEach(t=>{fit(t,cw,14.4,'bold');center(t,C[1],C[2],cy);cy+=16});
    const alt2=(it.codes||[]).find(c=>c&&norm(c)!==norm(it.code));if(alt2&&!it.inMaster){fit(alt2,cw,13);doc.setFont('helvetica','normal');center(alt2,C[1],C[2],cy);cy+=16}
-   const lg=await refDataURL(it.logo,'logo');
-   if(lg){const bw=cw-6,bh=40;const k=Math.min(bw/lg.w,bh/lg.h);const w=lg.w*k,h=lg.h*k;doc.addImage(lg.u,'JPEG',(C[1]+C[2])/2-w/2,cy-4,w,h,undefined,'FAST')}
+   const lk=it.logo&&it.logo.m!=null?'L'+it.logo.m:undefined;const lg=await refImg(it.logo,'logo',360,135);
+   if(lg){const bw=cw-6,bh=40;const k=Math.min(bw/lg.w,bh/lg.h);const w=lg.w*k,h=lg.h*k;doc.addImage(lg.u,'JPEG',(C[1]+C[2])/2-w/2,cy-4,w,h,lk,'NONE')}
    else if(it.brand){doc.setTextColor(238,0,0);fit(it.brand.toUpperCase(),cw,16,'bold');center(it.brand.toUpperCase(),C[1],C[2],cy+12)}
    // descripción
    doc.setTextColor(0,0,0);let ds=13.8,lines;
@@ -729,7 +756,7 @@ async function saveHist(){
   const key=keyOf(S.client);const now=Date.now();const id=key+'_'+now;
   // fotos nuevas (recortadas del histórico anterior o subidas a mano)
   const items=[];let k=0;const need=S.items.filter(i=>(i.photo&&i.photo.c)||(i.logo&&i.logo.c)).length;
-  for(const it of S.items){const o={...it};
+  for(const it of S.items){const o={...it};delete o.photoPrev;
    if(o.photo&&o.photo.c){b.lastChild.textContent=`Guardando fotos… ${++k}/${need}`;o.photo=await Store.putBlob(await toBlob(fitCanvas(o.photo.c,560,400),.86))}
    if(o.logo&&o.logo.c){o.logo=await Store.putBlob(await toBlob(o.logo.c,.9))}
    delete o.doubt;items.push(o)}
@@ -770,7 +797,7 @@ $('fMaster').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('mMsg')
    return [p.num,p.code,[...new Set([...(sameItem?old.al:[]),...[p.code,...(p.codes||[])].map(norm)])],p.desc||'',p.brand||'',p.caja||'',p.ean||'',p.price??null,p.cat||'',p.src||'',sameItem?old.logo:null,sameItem&&old.photo?1:0]});
   const js=JSON.stringify(rows);if(Store.mode==='cloud'){const ref=await Store.putBlob(new Blob([js],{type:'application/json'}));await Store.kvSet('master',{ref,date:Date.now()})}else await Store.kvSet('master',{rows:js,date:Date.now()});MASTER_EXTRA={date:Date.now()};M=rows;buildIndex();$('mMsg').textContent=`Actualizado: ${rows.length} artículos.`;masterInfo()}
  catch(err){$('mMsg').textContent='Error: '+((err&&err.message)||err)}};
-function masterInfo(){$('mInfo').textContent=`${BY.size} artículos (catálogo general, novedades y relojería)`+(MASTER_EXTRA?` · actualizado el ${fmtDate(MASTER_EXTRA.date)}`:' · versión incorporada del 18/12/2026');}
+function masterInfo(){$('mInfo').textContent=`${BY.size} artículos (catálogo general con novedades y relojería)`+(MASTER_EXTRA?` · actualizado el ${fmtDate(MASTER_EXTRA.date)}`:' · versión incorporada del 20/12/2026');}
 
 /* ================= pestañas y arranque ================= */
 function showTab(t){$('tabNew').setAttribute('aria-selected',t==='new');$('tabSaved').setAttribute('aria-selected',t==='saved');$('vNew').hidden=t!=='new';$('vSaved').hidden=t!=='saved';if(t==='saved')renderSaved();try{history.replaceState(null,'',t==='saved'?'#mis-historicos':'#nuevo')}catch(e){}}
@@ -780,9 +807,9 @@ addEventListener('beforeunload',e=>{if(S.pdf&&!S.saved){e.preventDefault();e.ret
 (async()=>{
  showTab(location.hash==='#mis-historicos'?'saved':'new');
  $('bGen').disabled=true;$('cHint').textContent='Cargando catálogo maestro…';
- try{const r=await fetch('master.json');M=await r.json();buildIndex()}catch(e){$('cHint').textContent='No se ha podido cargar el catálogo maestro.';return}
+ try{const r=await fetch('master.json?v=20261220b',{cache:'no-cache'});M=await r.json();buildIndex()}catch(e){$('cHint').textContent='No se ha podido cargar el catálogo maestro.';return}
  await Store.init();
- try{const mx=await Store.kvGet('master');let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
+ try{const mx=await Store.kvGet('master');const MASTER_BUILD=Date.parse('2026-12-20T12:00:00+01:00');if(mx&&!(mx.date>MASTER_BUILD))throw 0;let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
  masterInfo();$('cHint').textContent='';
  await loadClients();updGen();
 })();
