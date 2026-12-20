@@ -319,11 +319,24 @@ function searchMaster(q,lim=30){q=String(q||'').trim().toUpperCase();if(!q)retur
 
 /* ---- fotos y logos del catálogo (hojas de 10×10) ---- */
 const sheetCache=new Map();
-function loadImg(src){return new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>ko(new Error('img '+src));i.src=src})}
-function sheet(path){if(!sheetCache.has(path))sheetCache.set(path,loadImg(path));return sheetCache.get(path)}
+// hojas de fotos y logos (nombre según su contenido: nunca se sirve una versión vieja)
+const SHEETS={"fotos":{"0":"fotos/5b862c1ecf65.webp","1":"fotos/1af7281d409f.webp","2":"fotos/8ddc26019374.webp","3":"fotos/1de57ed84f04.webp","4":"fotos/855372a7b737.webp","5":"fotos/f3fa77c61cce.webp","6":"fotos/277c494b77d9.webp","7":"fotos/5cde7f9dc90b.webp","8":"fotos/c69827ac25ef.webp","9":"fotos/ad3405c4ddca.webp","10":"fotos/ba48bde6b8b2.webp","11":"fotos/203964d989a2.webp","12":"fotos/59772180c9f0.webp","13":"fotos/6c09576b6add.webp","14":"fotos/9960cff09b4b.webp","15":"fotos/0c8f77bfcb8d.webp","16":"fotos/b4177373ec91.webp","17":"fotos/2543f78519fa.webp","18":"fotos/82c4d8f62807.webp","19":"fotos/b625713bb1a3.webp","20":"fotos/6ef56b7d96f4.webp","21":"fotos/476603256376.webp","22":"fotos/808e5a4f3f38.webp","23":"fotos/ca10ef62a7ae.webp","24":"fotos/39d85cd926dc.webp","25":"fotos/46e87cac471d.webp","26":"fotos/946df214f522.webp","27":"fotos/904956413531.webp","28":"fotos/43d052d6b3a5.webp","29":"fotos/1e578e1fd8a2.webp","30":"fotos/70542483b7ed.webp","31":"fotos/2e8c5fb419e8.webp","32":"fotos/786d59b16cba.webp","33":"fotos/798a0e01d29e.webp","34":"fotos/04fb4da03db1.webp","35":"fotos/daeefe8d50e5.webp"},"logos":{"0":"logos/ed2cfa08f48b.webp","1":"logos/17a37db78977.webp","2":"logos/667a3756dbea.webp","3":"logos/a5636212f18d.webp","4":"logos/af3c880bfd3e.webp","5":"logos/8781041b89c2.webp","6":"logos/7e18c850ef81.webp","7":"logos/69876bd67a32.webp"}};
+function imgFromUrl(src){return new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>ko(new Error('img '+src));i.src=src})}
+// se descarga como archivo propio (fetch) y se dibuja desde un blob: el lienzo nunca queda «bloqueado» y el PDF lleva la foto
+async function loadImg(src){
+  let last;
+  for(let t=0;t<3;t++){
+    try{const r=await fetch(src,{cache:'force-cache'});if(!r.ok)throw new Error('HTTP '+r.status+' '+src);const b=await r.blob();
+      if(self.createImageBitmap){try{return await createImageBitmap(b)}catch(e){}}
+      const u=URL.createObjectURL(b);try{const i=await imgFromUrl(u);await (i.decode?i.decode().catch(()=>{}):0);return i}finally{setTimeout(()=>URL.revokeObjectURL(u),60000)}
+    }catch(e){last=e;await new Promise(r=>setTimeout(r,400*(t+1)))}
+  }
+  try{return await imgFromUrl(src)}catch(e){throw last||e}
+}
+function sheet(path){if(!sheetCache.has(path)){const pr=loadImg(path);pr.catch(()=>sheetCache.delete(path));sheetCache.set(path,pr)}return sheetCache.get(path)}
 const thumbCache=new Map();
-async function masterPhotoCanvas(num){const s=Math.floor((num-1)/100),k=(num-1)%100;const im=await sheet(`fotos/${s}.webp?v=20261220b`);const c=document.createElement('canvas');c.width=280;c.height=200;c.getContext('2d').drawImage(im,(k%10)*280,Math.floor(k/10)*200,280,200,0,0,280,200);return c}
-async function masterLogoCanvas(id){const s=Math.floor(id/100),k=id%100;const im=await sheet(`logos/${s}.webp?v=20261220b`);const c=document.createElement('canvas');c.width=240;c.height=90;c.getContext('2d').drawImage(im,(k%10)*240,Math.floor(k/10)*90,240,90,0,0,240,90);return trimCanvas(c,{lines:false,badge:false,strip:false})||c}
+async function masterPhotoCanvas(num){const s=Math.floor((num-1)/100),k=(num-1)%100;const im=await sheet(SHEETS.fotos[s]);const c=document.createElement('canvas');c.width=280;c.height=200;c.getContext('2d').drawImage(im,(k%10)*280,Math.floor(k/10)*200,280,200,0,0,280,200);return c}
+async function masterLogoCanvas(id){const s=Math.floor(id/100),k=id%100;const im=await sheet(SHEETS.logos[s]);const c=document.createElement('canvas');c.width=240;c.height=90;c.getContext('2d').drawImage(im,(k%10)*240,Math.floor(k/10)*90,240,90,0,0,240,90);return trimCanvas(c,{lines:false,badge:false,strip:false})||c}
 
 /* ================= almacenamiento ================= */
 const Store={mode:'local',db:null,assets:null,urls:new Map(),
@@ -668,6 +681,11 @@ async function refImg(ref,kind,maxW,maxH){if(!ref)return null;let c=null;
  else if(ref.m==null){o=document.createElement('canvas');o.width=c.width;o.height=c.height;const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.drawImage(c,0,0)}
  return {u:o.toDataURL('image/jpeg',.8),w:c.width,h:c.height}}
 async function buildPdf(onp){
+ // 1) todas las hojas de fotos y logos cargadas antes de dibujar nada
+ const need=new Set();S.items.forEach(it=>{if(it.photo&&it.photo.m!=null)need.add(SHEETS.fotos[Math.floor((it.photo.m-1)/100)]);if(it.logo&&it.logo.m!=null)need.add(SHEETS.logos[Math.floor(it.logo.m/100)])});
+ const fails=[];await Promise.all([...need].filter(Boolean).map(u=>sheet(u).catch(()=>sheet(u)).catch(e=>{fails.push(u);console.error(e)})));
+ if(fails.length)throw new Error(`No se han podido cargar ${fails.length} hoja(s) de fotos del catálogo. Comprueba la conexión y vuelve a pulsar «Generar PDF».`);
+ const MISS=[];
  // Formato del histórico fotográfico: 4 artículos por página
  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'pt',format:'a4',compress:true});
  doc.setProperties({title:fileName(S.client).replace(/\.pdf$/,''),author:'NATHSIV TRADE S.L.',subject:'Histórico de compras',creator:'Nathsiv · Generador de históricos'});
@@ -689,6 +707,7 @@ async function buildPdf(onp){
    doc.setDrawColor(...LINE);doc.setLineWidth(.8);doc.rect(L,y,R-L,RH);[C[1],C[2],C[3]].forEach(x=>doc.line(x,y,x,y+RH));
    // foto
    const pk=it.photo&&it.photo.m!=null?'P'+it.photo.m:undefined;const ph=await refImg(it.photo,'photo',600,440);
+   if(it.photo&&!ph)MISS.push(it.code);
    if(ph){const bw=C[1]-C[0]-16,bh=RH-34;const k=Math.min(bw/ph.w,bh/ph.h,2.2);const w=ph.w*k,h=ph.h*k;doc.addImage(ph.u,'JPEG',C[0]+8+(bw-w)/2,y+26+(bh-h)/2,w,h,pk,'NONE')}
    // número de catálogo
    const badge=S.numMode==='seq'?String(idx+1):(it.num?String(it.num):'');
@@ -716,6 +735,7 @@ async function buildPdf(onp){
   doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(120,120,120);
   doc.text(String(S.client||'').toUpperCase()+' · '+(pg+1)+' / '+pages,PW/2,834,{align:'center'});
   await sleep(0)}
+ if(MISS.length)throw new Error(`Faltan ${MISS.length} foto(s) en el PDF (${MISS.slice(0,5).join(', ')}${MISS.length>5?'…':''}). Vuelve a pulsar «Generar PDF».`);
  return doc.output('blob')}
 
 $('bPdf').onclick=async()=>{
@@ -807,9 +827,9 @@ addEventListener('beforeunload',e=>{if(S.pdf&&!S.saved){e.preventDefault();e.ret
 (async()=>{
  showTab(location.hash==='#mis-historicos'?'saved':'new');
  $('bGen').disabled=true;$('cHint').textContent='Cargando catálogo maestro…';
- try{const r=await fetch('master.json?v=20261220b',{cache:'no-cache'});M=await r.json();buildIndex()}catch(e){$('cHint').textContent='No se ha podido cargar el catálogo maestro.';return}
+ try{const r=await fetch('master.json',{cache:'no-cache'});M=await r.json();buildIndex()}catch(e){$('cHint').textContent='No se ha podido cargar el catálogo maestro.';return}
  await Store.init();
- try{const mx=await Store.kvGet('master');const MASTER_BUILD=Date.parse('2026-12-20T12:00:00+01:00');if(mx&&!(mx.date>MASTER_BUILD))throw 0;let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
+ try{const mx=await Store.kvGet('master');const MASTER_BUILD=Date.parse('2026-12-20T16:00:00+01:00');if(mx&&!(mx.date>MASTER_BUILD))throw 0;let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
  masterInfo();$('cHint').textContent='';
  await loadClients();updGen();
 })();
