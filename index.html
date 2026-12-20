@@ -517,7 +517,7 @@ function merge(prev,cur){
  const items=order.slice().sort((a,b)=>(a.num||1e9)-(b.num||1e9)||String(a.code).localeCompare(String(b.code)));
  return {items,dups}}
 function prevRowToItem(r){const m0=matchItem(r.codes||[r.code],r.ref,r.desc);const m=m0&&m0.how!=='approx'?m0:null;let it;
- if(m){it=fromMaster(m.o);it.codes=r.codes;if(m.how!=='code')it.was=r.code;if(m.how==='equiv')it.equiv=1;if(m.how==='approx')it.approx=r.code;if(r.photo){if(!it.photo)it.photo={c:r.photo};else it.photoPrev={c:r.photo}}if(!it.logo&&r.logo)it.logo={c:r.logo}}
+ if(m){it=fromMaster(m.o);it.codes=r.codes;if(m.how!=='code')it.was=r.code;if(m.how==='equiv')it.equiv=1;if(m.how==='approx')it.approx=r.code;if(r.photo){if(!it.photo)it.photo={c:r.photo};else it.photoPrev={c:r.photo}}/* logo: solo el del catálogo; los recortes del histórico anterior salían cortados */}
  else it={num:null,code:r.code,codes:r.codes,desc:r.desc,brand:r.brand||'',ref:r.ref,caja:r.caja,price:null,photo:r.photo?{c:r.photo}:null,logo:r.logo?{c:r.logo}:null,inMaster:false,sugg:m0?m0.o.num:null};
  return it}
 function curRowToItem(r){const m0=matchItem([r.code],'',r.desc);const m=m0&&m0.how!=='approx'?m0:null;let it;
@@ -571,7 +571,7 @@ $('bGen').onclick=async()=>{
   if(S.prevFile){prog('Leyendo el histórico anterior y sus fotos…',.5);prevRows=(await parsePrevPdf(S.prevFile,x=>prog(null,.5+x*.4))).map(prevRowToItem)}
   else if(S.prevVersion&&S.prevVersion.id){prog('Cargando el último histórico guardado…',.6);const v=await Store.getVersion(S.prevVersion.id);prevRows=(v&&v.items||[]).map(x=>({...x,photo:x.photo,logo:x.logo}));
    // refrescar con el catálogo actual (precios de venta actuales)
-   prevRows=prevRows.map(it=>{const o=it.num?BY.get(it.num):findCode(it.code);if(!o)return {...it,inMaster:false};const m=fromMaster(o);return {...m,photo:it.photoEdited&&it.photo?it.photo:(m.photo||it.photo),logo:m.logo||it.logo,desc:it.descEdited?it.desc:m.desc,descEdited:it.descEdited}})}
+   prevRows=prevRows.map(it=>{const o=it.num?BY.get(it.num):findCode(it.code);if(!o)return {...it,inMaster:false};const m=fromMaster(o);return {...m,photo:it.photoEdited&&it.photo?it.photo:(m.photo||it.photo),logo:m.logo||null,desc:it.descEdited?it.desc:m.desc,descEdited:it.descEdited}})}
   prog('Combinando y buscando fotos en el catálogo…',.92);
   // devoluciones sin compra: líneas con unidades negativas de un artículo que el cliente nunca compró
   const net=new Map();for(const r of cur){if(r.u==null)continue;const k=norm(r.code);const e=net.get(k)||{pos:0,sum:0,code:r.code,desc:r.desc};if(r.u>0)e.pos++;e.sum+=r.u;net.set(k,e)}
@@ -681,6 +681,9 @@ async function refImg(ref,kind,maxW,maxH){if(!ref)return null;let c=null;
  else if(ref.m==null){o=document.createElement('canvas');o.width=c.width;o.height=c.height;const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.drawImage(c,0,0)}
  return {u:o.toDataURL('image/jpeg',.8),w:c.width,h:c.height}}
 async function buildPdf(onp){
+ // artículos sin logo propio: logo limpio de su marca (en vez de texto o recortes)
+ const BRL={CASIO:558,ST:53,PHILIPS:21,GENX:28,DVTECH:74,SANDA:484,DIGIVOLT:31,BRAUN:384,REMINGTON:389,STIMA:53,SAMI:94,SD:484,PANASONIC:5,TAURUS:394,DAEWOO:127,AIWA:114,MOTOROLA:102,GRUNDIG:130,BABYLISS:417,KOOLTECH:479,JVC:140,SILVERCREST:532,MEDISANA:540};
+ S.items.forEach(it=>{const bk=x=>String(x||'').toUpperCase().replace(/[^A-Z0-9]/g,'');if(!it.logo||(!it.inMaster&&it.logo.m==null)){const pre=/^([A-Z]{1,6})-/.exec(String(it.code||'').toUpperCase());const id=it.brand&&BRL[bk(it.brand)]!=null?BRL[bk(it.brand)]:(!it.logo&&!it.brand||!it.inMaster)&&pre&&BRL[pre[1]]!=null?BRL[pre[1]]:null;if(!it.brand&&id==null)return;if(id!=null)it.logo={m:id};else if(!it.inMaster&&it.logo&&it.logo.m==null&&!it.logoManual)it.logo=null}});
  // 1) todas las hojas de fotos y logos cargadas antes de dibujar nada
  const need=new Set();S.items.forEach(it=>{if(it.photo&&it.photo.m!=null)need.add(SHEETS.fotos[Math.floor((it.photo.m-1)/100)]);if(it.logo&&it.logo.m!=null)need.add(SHEETS.logos[Math.floor(it.logo.m/100)])});
  const fails=[];await Promise.all([...need].filter(Boolean).map(u=>sheet(u).catch(()=>sheet(u)).catch(e=>{fails.push(u);console.error(e)})));
@@ -736,7 +739,29 @@ async function buildPdf(onp){
   doc.text(String(S.client||'').toUpperCase()+' · '+(pg+1)+' / '+pages,PW/2,834,{align:'center'});
   await sleep(0)}
  if(MISS.length)throw new Error(`Faltan ${MISS.length} foto(s) en el PDF (${MISS.slice(0,5).join(', ')}${MISS.length>5?'…':''}). Vuelve a pulsar «Generar PDF».`);
- return doc.output('blob')}
+ return await fluidPdf(doc.output('arraybuffer'))}
+
+/* PDF fluido en Adobe: cada página solo lleva las imágenes que usa (jsPDF las pone todas en todas)
+   y se guarda con flujos de objetos comprimidos. Si algo falla, se entrega el PDF original. */
+async function fluidPdf(buf){
+ const orig=new Blob([buf],{type:'application/pdf'});
+ try{
+  if(!window.PDFLib)await new Promise((ok,ko)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';s.onload=ok;s.onerror=ko;document.head.append(s)});
+  const L=window.PDFLib,pdf=await L.PDFDocument.load(buf,{updateMetadata:false}),X=L.PDFName.of('XObject'),R=L.PDFName.of('Resources');
+  const dec=new TextDecoder('latin1');
+  for(const page of pdf.getPages()){
+   const node=page.node,res=node.Resources();if(!res)continue;
+   const old=res.lookup(X);if(!old)continue;
+   let c=node.Contents(),parts=[];c=c instanceof L.PDFArray?c.asArray().map(r=>pdf.context.lookup(r)):[c];
+   for(const st of c){let bytes;try{bytes=L.decodePDFRawStream(st).decode()}catch(e){bytes=st.getContents()}parts.push(dec.decode(bytes))}
+   const names=new Set();for(const m of parts.join('\n').matchAll(/\/([^\s\/\[\]()<>{}%]+)\s+Do\b/g))names.add(m[1]);
+   const nx=pdf.context.obj({});for(const n of names){const v=old.get(L.PDFName.of(n));if(v)nx.set(L.PDFName.of(n),v)}
+   const nr=pdf.context.obj({});for(const [k,v] of res.entries())if(k!==X)nr.set(k,v);nr.set(X,nx);node.set(R,nr);
+  }
+  const out=await pdf.save({useObjectStreams:true,addDefaultPage:false});
+  return new Blob([out],{type:'application/pdf'});
+ }catch(e){console.warn('fluidPdf',e);return orig}
+}
 
 $('bPdf').onclick=async()=>{
  if(!S.items.length){toast('No hay artículos');return}
@@ -829,7 +854,7 @@ addEventListener('beforeunload',e=>{if(S.pdf&&!S.saved){e.preventDefault();e.ret
  $('bGen').disabled=true;$('cHint').textContent='Cargando catálogo maestro…';
  try{const r=await fetch('master.json',{cache:'no-cache'});M=await r.json();buildIndex()}catch(e){$('cHint').textContent='No se ha podido cargar el catálogo maestro.';return}
  await Store.init();
- try{const mx=await Store.kvGet('master');const MASTER_BUILD=Date.parse('2026-12-20T16:00:00+01:00');if(mx&&!(mx.date>MASTER_BUILD))throw 0;let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
+ try{const mx=await Store.kvGet('master');const MASTER_BUILD=Date.parse('2026-12-20T17:00:00+01:00');if(mx&&!(mx.date>MASTER_BUILD))throw 0;let js=mx&&mx.rows;if(mx&&mx.ref){const b=await Store.getBlob(mx.ref);js=b&&await b.text()}if(js){M=JSON.parse(js);buildIndex();MASTER_EXTRA={date:mx.date}}}catch(e){}
  masterInfo();$('cHint').textContent='';
  await loadClients();updGen();
 })();
